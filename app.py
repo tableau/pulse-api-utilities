@@ -3938,10 +3938,10 @@ def tcm_activity_logs():
         # Parse the logs into rows (names are blank until the lookups below)
         _, enriched_events = normalize_events({event_type: all_logs})
         # Count every parsed log line (before the skip rule), as the route always has
-        subscription_events = parse_events(all_logs)
-        results.append({'success': True, 'message': f'  Found {len(subscription_events)} activity log events'})
+        parsed_events = parse_events(all_logs)
+        results.append({'success': True, 'message': f'  Found {len(parsed_events)} activity log events'})
 
-        if not subscription_events:
+        if not parsed_events:
             print(f"\nDEBUG: No activity log events parsed!")
             print(f"DEBUG: Total log entries examined: {len(all_logs)}")
             if all_logs:
@@ -4326,7 +4326,7 @@ def tcm_activity_logs():
         results.append({'success': True, 'message': f'   • {len(metric_ids)} unique metrics'})
         results.append({'success': True, 'message': f'   • {len(enriched_events)} activity log events'})
         
-        summary = f"Downloaded {downloaded_count} logs, analyzed {len(subscription_events)} events"
+        summary = f"Downloaded {downloaded_count} logs, analyzed {len(parsed_events)} events"
         if failed_count > 0:
             summary += f", {failed_count} failed"
         
@@ -4340,7 +4340,7 @@ def tcm_activity_logs():
             'csv_file': csv_files[0] if csv_files else None,
             'hyper_file': hyper_files[0] if hyper_files else None,
             'published_datasources': published_datasources,
-            'events_analyzed': len(subscription_events),
+            'events_analyzed': len(parsed_events),
             'unique_users': len(user_luids),
             'unique_metrics': len(metric_ids),
             'columns': COLUMN_DEFS,

@@ -45,11 +45,8 @@ def _extract_subscription_change(event, event_type):
         'event_type': event_type,
         'subscription_operation': event.get('subscriptionOperation', ''),
         'subscriber_user_id': subscriber,
-        'subscriber_user_name': '',
         'metric_id': metric_id,
-        'metric_name': '',
         'initiating_user_id': actor,
-        'initiating_user_name': '',
     })
     return row
 
