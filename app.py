@@ -14,6 +14,7 @@ from urllib.parse import urlparse, quote
 from typing import List, Dict, Optional
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from activity_events import normalize_events, parse_events
 
 # Tableau Hyper API
 try:
@@ -3934,78 +3935,26 @@ def tcm_activity_logs():
         # Step 6: Analyze the logs to extract subscription data
         results.append({'success': True, 'message': '\n📊 Analyzing subscription changes...'})
         
-        # Parse all logs to extract subscription events
-        subscription_events = []
-        for log_entry in all_logs:
-            if not log_entry.strip() or log_entry.startswith('=') or log_entry.startswith('LOG FILE:'):
-                continue
-            
-            # Each log line should be JSON
-            try:
-                lines = log_entry.strip().split('\n')
-                for line in lines:
-                    if line.strip() and not line.startswith('=') and not line.startswith('LOG FILE:'):
-                        try:
-                            event = json.loads(line.strip())
-                            subscription_events.append(event)
-                        except json.JSONDecodeError:
-                            continue
-            except Exception:
-                continue
-        
+        # Parse the logs into rows (names are blank until the lookups below)
+        _, enriched_events = normalize_events({event_type: all_logs})
+        # Count every parsed log line (before the skip rule), as the route always has
+        subscription_events = parse_events(all_logs)
         results.append({'success': True, 'message': f'  Found {len(subscription_events)} subscription events'})
-        
-        # Debug: Show sample events
-        if subscription_events:
-            print(f"\nDEBUG: Sample subscription event structure:")
-            sample = subscription_events[0]
-            print(f"  Keys: {list(sample.keys())}")
-            print(f"  Full event: {json.dumps(sample, indent=2)[:500]}")
-        else:
+
+        if not subscription_events:
             print(f"\nDEBUG: No subscription events parsed!")
             print(f"DEBUG: Total log entries examined: {len(all_logs)}")
             if all_logs:
                 print(f"DEBUG: First log entry (first 500 chars):")
                 print(all_logs[0][:500])
-        
-        # Extract unique user LUIDs and metric IDs
+
+        # Unique user LUIDs and metric IDs to look up
         user_luids = set()
         metric_ids = set()
-        
-        # Store enriched events for CSV output
-        enriched_events = []
-        
-        for event in subscription_events:
-            # Extract fields from TCM activity log format
-            actor_luid = event.get('actorUserLuid')
-            metric_id = event.get('scopedMetricId')
-            operation = event.get('subscriptionOperation', '')
-            # Get event time - try common field names
-            event_time = (event.get('eventTime') or event.get('timestamp') or 
-                         event.get('createdAt') or event.get('time') or '')
-            # Get subscriber user ID (may be different from actor in admin scenarios)
-            subscriber_luid = event.get('subscriberUserLuid') or event.get('targetUserLuid') or actor_luid
-            
-            if not actor_luid or not metric_id:
-                continue
-            
-            user_luids.add(actor_luid)
-            if subscriber_luid:
-                user_luids.add(subscriber_luid)
-            metric_ids.add(metric_id)
-            
-            # Store event for CSV output
-            enriched_events.append({
-                'event_time': event_time,
-                'event_type': event_type,  # metric_subscription_change
-                'subscription_operation': operation,
-                'subscriber_user_id': subscriber_luid,
-                'subscriber_user_name': '',  # Will be filled after name lookup
-                'metric_id': metric_id,
-                'metric_name': '',  # Will be filled after name lookup
-                'initiating_user_id': actor_luid,
-                'initiating_user_name': ''  # Will be filled after name lookup
-            })
+        for row in enriched_events:
+            user_luids.add(row['initiating_user_id'])
+            user_luids.add(row['subscriber_user_id'])
+            metric_ids.add(row['metric_id'])
         
         results.append({'success': True, 'message': f'  Unique users: {len(user_luids)}'})
         results.append({'success': True, 'message': f'  Unique metrics: {len(metric_ids)}'})
@@ -4213,14 +4162,9 @@ def tcm_activity_logs():
         print(f"DEBUG: Total events to enrich: {len(enriched_events)}")
         
         # Enrich each event with user names and metric names
-        for event in enriched_events:
-            subscriber_id = event['subscriber_user_id']
-            initiator_id = event['initiating_user_id']
-            metric_id = event['metric_id']
-            
-            event['subscriber_user_name'] = user_name_map.get(subscriber_id, '')
-            event['initiating_user_name'] = user_name_map.get(initiator_id, '')
-            event['metric_name'] = metric_name_map.get(metric_id, '')
+        # Second pass: same rows, now with names filled from the lookups
+        _, enriched_events = normalize_events(
+            {event_type: all_logs}, user_names=user_name_map, metric_names=metric_name_map)
         
         results.append({'success': True, 'message': f'  ✅ Enriched {len(enriched_events)} events'})
         
