@@ -6,18 +6,29 @@ import json
 
 SUBSCRIPTION_CHANGE = 'metric_subscription_change'
 
-# Keys of a row, in output order. The CSV and Hyper columns are built from this.
-COLUMNS = [
-    'event_time',
-    'event_type',
-    'subscription_operation',
-    'subscriber_user_id',
-    'subscriber_user_name',
-    'metric_id',
-    'metric_name',
-    'initiating_user_id',
-    'initiating_user_name',
+# The combined columns, in output order. Defined once: the CSV, the Hyper extract and the
+# results table are all built from this list. Every column is text. The first nine are the
+# original subscription columns and keep their positions.
+COLUMN_DEFS = [
+    {'key': 'event_time', 'label': 'Event Time'},
+    {'key': 'event_type', 'label': 'Event Type'},
+    {'key': 'subscription_operation', 'label': 'Subscription Operation'},
+    {'key': 'subscriber_user_id', 'label': 'Subscriber User ID'},
+    {'key': 'subscriber_user_name', 'label': 'Subscriber User Name or email',
+     'hyper_label': 'Subscriber User Name'},  # the Hyper extract has always used this header
+    {'key': 'metric_id', 'label': 'Metric ID'},
+    {'key': 'metric_name', 'label': 'Metric Name'},
+    {'key': 'initiating_user_id', 'label': 'Initiating User ID'},
+    {'key': 'initiating_user_name', 'label': 'Initiating User Name'},
+    {'key': 'action', 'label': 'Action'},
+    {'key': 'subpage', 'label': 'Subpage'},
+    {'key': 'embedding_web_component', 'label': 'Embedding Web Component'},
+    {'key': 'definition_id', 'label': 'Definition ID'},
+    {'key': 'definition_name', 'label': 'Definition Name'},
+    {'key': 'data_source_id', 'label': 'Data Source ID'},
+    {'key': 'data_source_name', 'label': 'Data Source Name'},
 ]
+COLUMNS = [c['key'] for c in COLUMN_DEFS]
 
 
 def _extract_subscription_change(event, event_type):
@@ -28,7 +39,8 @@ def _extract_subscription_change(event, event_type):
     event_time = (event.get('eventTime') or event.get('timestamp') or
                   event.get('createdAt') or event.get('time') or '')
     subscriber = event.get('subscriberUserLuid') or event.get('targetUserLuid') or actor
-    return {
+    row = dict.fromkeys(COLUMNS, '')
+    row.update({
         'event_time': event_time,
         'event_type': event_type,
         'subscription_operation': event.get('subscriptionOperation', ''),
@@ -38,7 +50,8 @@ def _extract_subscription_change(event, event_type):
         'metric_name': '',
         'initiating_user_id': actor,
         'initiating_user_name': '',
-    }
+    })
+    return row
 
 
 # event type -> how to turn one raw event into a row (or None to skip it)

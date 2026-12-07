@@ -4,7 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from activity_events import normalize_events
+from activity_events import COLUMN_DEFS, normalize_events
 
 SUBSCRIPTION = 'metric_subscription_change'
 ACTOR = 'aaaaaaaa-0000-0000-0000-000000000001'
@@ -41,10 +41,37 @@ LEGACY_COLUMNS = [
 ]
 
 
-def test_columns_are_the_nine_legacy_columns_in_their_current_order():
+NEW_COLUMNS = [
+    'action',
+    'subpage',
+    'embedding_web_component',
+    'definition_id',
+    'definition_name',
+    'data_source_id',
+    'data_source_name',
+]
+
+
+def test_columns_start_with_the_nine_legacy_columns_then_the_seven_new_ones():
     columns, _ = normalize_events({SUBSCRIPTION: [log_file(subscription_event())]})
 
-    assert columns == LEGACY_COLUMNS
+    assert columns == LEGACY_COLUMNS + NEW_COLUMNS
+
+
+def test_every_column_has_a_label_and_the_column_defs_match_the_returned_columns():
+    columns, _ = normalize_events({SUBSCRIPTION: [log_file(subscription_event())]})
+
+    assert [c['key'] for c in COLUMN_DEFS] == columns
+    assert all(c['label'] for c in COLUMN_DEFS)
+
+
+def test_legacy_column_labels_are_the_previous_csv_headers():
+    labels = [c['label'] for c in COLUMN_DEFS[:9]]
+
+    assert labels == [
+        'Event Time', 'Event Type', 'Subscription Operation', 'Subscriber User ID',
+        'Subscriber User Name or email', 'Metric ID', 'Metric Name',
+        'Initiating User ID', 'Initiating User Name']
 
 
 def test_subscription_event_becomes_a_row_with_the_expected_values():
@@ -60,7 +87,20 @@ def test_subscription_event_becomes_a_row_with_the_expected_values():
         'metric_name': '',
         'initiating_user_id': ACTOR,
         'initiating_user_name': '',
+        'action': '',
+        'subpage': '',
+        'embedding_web_component': '',
+        'definition_id': '',
+        'definition_name': '',
+        'data_source_id': '',
+        'data_source_name': '',
     }]
+
+
+def test_subscription_rows_carry_a_blank_value_for_every_new_column():
+    _, rows = normalize_events({SUBSCRIPTION: [log_file(subscription_event())]})
+
+    assert [rows[0][key] for key in NEW_COLUMNS] == [''] * len(NEW_COLUMNS)
 
 
 def test_user_and_metric_names_are_filled_from_the_name_maps():
