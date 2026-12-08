@@ -1,11 +1,44 @@
+import http.client
+import json
 import socket
 import subprocess
+import threading
+from urllib.parse import urlsplit
 
 import pytest
 import requests
+from werkzeug.serving import BaseWSGIServer
 
 
 pytestmark = pytest.mark.backend
+
+
+def test_live_server_serves_requests_with_an_idle_connection(live_server, monkeypatch):
+    accepted = threading.Event()
+    get_request = BaseWSGIServer.get_request
+
+    def observe_accept(server):
+        connection, address = get_request(server)
+        accepted.set()
+        return connection, address
+
+    monkeypatch.setattr(BaseWSGIServer, "get_request", observe_accept)
+    url = urlsplit(live_server)
+    idle = socket.create_connection((url.hostname, url.port), timeout=2)
+    connection = http.client.HTTPConnection(url.hostname, url.port, timeout=2)
+    try:
+        # Prove the server accepted the idle socket before sending a second request.
+        assert accepted.wait(timeout=2), "Server did not accept the idle connection"
+        connection.request("GET", "/api/hello")
+        response = connection.getresponse()
+        assert response.status == 200
+        assert json.loads(response.read()) == {
+            "message": "Hello World from API!", "status": "success",
+        }
+    finally:
+        # Release even the single-threaded server before live_server shuts down.
+        idle.close()
+        connection.close()
 
 
 def test_requests_guard_blocks_before_transport(monkeypatch, offline):

@@ -125,7 +125,7 @@ def offline(monkeypatch, session_safety):
 
 @pytest.fixture
 def live_server(offline):
-    server = make_server("127.0.0.1", 0, offline.app.app)
+    server = make_server("127.0.0.1", 0, offline.app.app, threaded=True)
     address = ("127.0.0.1", server.server_port)
     offline.loopback.add(address)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

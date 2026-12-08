@@ -25,6 +25,12 @@ python -m pytest -m browser -q
 python -m pytest -q
 ```
 
+To run the browser checks in a visible Chromium window on a desktop session:
+
+```sh
+python -m pytest -m browser --headed -q
+```
+
 Both groups must pass before merge. `pytest.ini` selects Chromium, rejects unknown
 markers, and retains traces only on failure. The CI workflow has separate backend
 and browser jobs with these same entry points; it does not deploy. Configure both
@@ -47,7 +53,8 @@ owner before proposing a merge. Passing tests do not authorize merging or deploy
   without creating a Hyper process or claiming native correctness.
 - Real template served by a test-owned `127.0.0.1` server on an ephemeral port;
   bounded readiness with exact `/api/hello` JSON and unconditional shutdown, join
-  and socket close. All 14 utility
+  and socket close. Threaded request handling prevents an idle connection from
+  blocking other requests. All 14 utility
   panels / 15 forms (including backup and restore) and Back navigation are checked.
   Only the local API connection button is exercised; its real JSON and visible
   output are asserted. No unrelated utility form is submitted.
@@ -123,6 +130,35 @@ A verification run also hit one intermittent Back-button actionability timeout
 (element resolved, waiting for stability). The unchanged rerun and subsequent
 backend/browser/full acceptance passed; this remains a browser-flakiness risk,
 not evidence of a production navigation fix.
+
+### Headed browser timeout regression
+
+The headed command reproduced two `Page.goto: net::ERR_FAILED` failures with
+`Route.fetch: Request timed out after 5000ms`; only the readiness `/api/hello`
+request reached the application log. A backend regression test then confirmed
+that the single-threaded server accepted an idle raw socket and timed out on a
+second, independent `/api/hello` request. The test observes `get_request` with an
+event before sending that second request, uses bounded waits, and closes both
+connections in `finally` before server teardown (including on failure).
+
+Setting only `threaded=True` on the test fixture's `make_server` changed that
+regression from `1 failed` (`TimeoutError: timed out`) to `1 passed`. Werkzeug's
+threaded server uses daemon request threads; the regression explicitly closes its
+idle socket rather than leaving a worker blocked. The headed browser checks then
+passed unchanged: no routing, redirect, timeout, allowlist, temporary-output or
+native-execution guard was relaxed. This demonstrates idle-connection starvation;
+the browser's speculative connection is the inferred trigger, not directly traced.
+
+Verified with `/tmp/pulse-tests-venv/bin/python` on macOS:
+
+```text
+-m pytest tests/test_offline_guards.py::test_live_server_serves_requests_with_an_idle_connection -q
+1 passed in 0.55s
+-m pytest -m browser --headed -q
+2 passed, 21 deselected in 18.36s
+-m pytest -q
+23 passed in 18.24s
+```
 
 ## Validated setup and limits
 
