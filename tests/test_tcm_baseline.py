@@ -1,0 +1,172 @@
+import csv
+import json
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+import xml.etree.ElementTree as ET
+
+import pytest
+import requests
+
+
+pytestmark = pytest.mark.backend
+
+HEADERS = [
+    "Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
+    "Subscriber User Name or email", "Metric ID", "Metric Name",
+    "Initiating User ID", "Initiating User Name",
+]
+PAYLOAD = {
+    "tcm_uri": "https://tcm.invalid", "pat_token": "synthetic-tcm-pat",
+    "site_luid": "log-site", "tableau_server": "https://tableau.invalid",
+    "tableau_site_id": "synthetic-site", "tableau_pat_name": "synthetic-pat-name",
+    "tableau_pat_token": "synthetic-tableau-pat", "date_range_type": "custom",
+    "start_date": "2026-01-02", "end_date": "2026-01-02",
+}
+
+
+@pytest.fixture
+def upstream(offline):
+    ledger = []
+    log_path = "/synthetic/eventType=metric_subscription_change/part-1.json"
+    events = [
+        {"eventTime": "2026-01-02T01:00:00Z", "eventType": "metric_subscription_change",
+         "actorUserLuid": "actor", "initiatingUserLuid": "source-initiator",
+         "scopedMetricId": "direct", "subscriptionOperation": "subscribe",
+         "subscriberUserLuid": "subscriber", "targetUserLuid": "target"},
+        {"eventTime": "2026-01-02T02:00:00Z", "eventType": "metric_subscription_change",
+         "actorUserLuid": "actor", "initiatingUserLuid": "source-initiator",
+         "scopedMetricId": "scoped", "subscriptionOperation": "unsubscribe",
+         "targetUserLuid": "target"},
+        {"eventTime": "2026-01-02T03:00:00Z", "eventType": "metric_subscription_change",
+         "actorUserLuid": "actor", "initiatingUserLuid": "source-initiator",
+         "scopedMetricId": "direct", "subscriptionOperation": "subscribe"},
+    ]
+
+    def response(body, content_type="application/json"):
+        result = requests.Response()
+        result.status_code = 200
+        result.encoding = "utf-8"
+        result.headers["Content-Type"] = content_type
+        result._content = (json.dumps(body) if content_type == "application/json" else body).encode()
+        return result
+
+    def dispatch(request):
+        url = urlsplit(request.url)
+        query = parse_qs(url.query)
+        key = (request.method, url.scheme, url.netloc, url.path)
+        ledger.append(request)
+        if key == ("POST", "https", "tcm.invalid", "/api/v1/pat/login") and not query:
+            assert json.loads(request.body) == {"token": "synthetic-tcm-pat"}
+            return response({"sessionToken": "synthetic-session", "tenantId": "tenant"})
+        if url.scheme == "https" and url.netloc == "tcm.invalid" and url.path == "/api/v1/tenants/tenant/sites/log-site/activitylog":
+            assert request.headers["x-tableau-session-token"] == "synthetic-session"
+            if request.method == "GET" and query == {
+                "startTime": ["2026-01-02T00:00:00"], "endTime": ["2026-01-02T23:59:59"],
+                "eventType": ["metric_subscription_change"],
+            }:
+                return response({"filePaths": [log_path]})
+            if request.method == "POST" and not query:
+                assert json.loads(request.body) == {"tenantId": "tenant", "files": [log_path]}
+                return response({"files": [{"path": log_path, "url": "https://download.invalid/log.ndjson"}]})
+        if key == ("GET", "https", "download.invalid", "/log.ndjson") and not query:
+            assert "x-tableau-session-token" not in request.headers
+            assert "X-Tableau-Auth" not in request.headers
+            return response("\n".join(json.dumps(event) for event in events), "application/x-ndjson")
+        if key == ("POST", "https", "tableau.invalid", "/api/3.19/auth/signin") and not query:
+            credentials = ET.fromstring(request.body).find("credentials")
+            assert credentials.attrib == {"personalAccessTokenName": "synthetic-pat-name",
+                                          "personalAccessTokenSecret": "synthetic-tableau-pat"}
+            assert credentials.find("site").attrib == {"contentUrl": "synthetic-site"}
+            return response('<tsResponse xmlns="http://tableau.com/api"><credentials token="synthetic-auth">'
+                            '<site id="tableau-site"/><user id="actor"/></credentials></tsResponse>', "application/xml")
+        if request.method == "GET" and url.scheme == "https" and url.netloc == "tableau.invalid":
+            assert request.headers["X-Tableau-Auth"] == "synthetic-auth"
+            if url.path == "/api/3.19/sites/tableau-site/users" and query == {"pageSize": ["1000"], "pageNumber": ["1"]}:
+                return response('<tsResponse xmlns="http://tableau.com/api"><pagination totalAvailable="4"/>'
+                                '<users><user id="actor" name="actor@example.invalid"/>'
+                                '<user id="subscriber" name="subscriber@example.invalid"/>'
+                                '<user id="target" name="target@example.invalid"/>'
+                                '<user id="source-initiator" name="not-the-actor@example.invalid"/>'
+                                '</users></tsResponse>', "application/xml")
+            if url.path == "/api/-/pulse/definitions" and query == {"page_size": ["1000"]}:
+                return response({"definitions": [{"metadata": {"id": "definition", "name": "Definition revenue"}}]})
+            if url.path == "/api/-/pulse/metrics/direct" and not query:
+                return response({"metric": {"metadata": {"name": "Direct revenue"}}})
+            if url.path == "/api/-/pulse/metrics/scoped" and not query:
+                return response({"metric": {"definition_id": "definition", "specification": {"filters": [{"field": "Region", "value": "West"}]}}})
+        return None
+
+    # Assertions inside app-caught request code must also fail at fixture teardown.
+    def checked_dispatch(request):
+        try:
+            return dispatch(request)
+        except Exception as error:
+            offline.violations.append(f"Synthetic upstream contract: {error}")
+            raise
+
+    offline.dispatch = checked_dispatch
+    return ledger
+
+
+def test_subscription_route_results_and_real_tsv(offline, upstream):
+    response = offline.app.app.test_client().post("/tcm-activity-logs", json=PAYLOAD)
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    assert (data["log_count"], data["failed_count"], data["events_analyzed"],
+            data["unique_users"], data["unique_metrics"]) == (1, 0, 3, 3, 2)
+    expected = [
+        ["2026-01-02T01:00:00Z", "metric_subscription_change", "subscribe", "subscriber", "subscriber@example.invalid", "direct", "Direct revenue", "actor", "actor@example.invalid"],
+        ["2026-01-02T02:00:00Z", "metric_subscription_change", "unsubscribe", "target", "target@example.invalid", "scoped", "Definition revenue (Scoped)", "actor", "actor@example.invalid"],
+        ["2026-01-02T03:00:00Z", "metric_subscription_change", "subscribe", "actor", "actor@example.invalid", "direct", "Direct revenue", "actor", "actor@example.invalid"],
+    ]
+    fields = ["event_time", "event_type", "subscription_operation", "subscriber_user_id",
+              "subscriber_user_name", "metric_id", "metric_name", "initiating_user_id", "initiating_user_name"]
+    assert data["events_data"] == [dict(zip(fields, row)) for row in expected]
+    assert Path(data["csv_file"]).name == data["csv_file"]
+    assert data["csv_file"].startswith("tcm_subscription_events_2026_to_01_to_02_to_2026_to_01_to_02_log-site_")
+    with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as export:
+        assert list(csv.reader(export, delimiter="\t")) == [HEADERS, *reversed(expected)]
+    raw = (offline.output / data["output_file"]).read_text()
+    assert "TABLEAU CLOUD MANAGER - METRIC SUBSCRIPTION CHANGE LOGS" in raw
+    assert '"initiatingUserLuid": "source-initiator"' in raw
+    assert sorted(path.suffix for path in offline.output.iterdir()) == [".csv", ".txt"]
+    assert data["hyper_file"] is None
+    assert data["published_datasources"] == []
+    assert len(upstream) == 9
+
+
+@pytest.mark.parametrize("missing", ["tcm_uri", "pat_token", "site_luid", "tableau_server",
+                                     "tableau_site_id", "tableau_pat_name", "tableau_pat_token"])
+def test_all_seven_credentials_required_before_remote_work(offline, missing):
+    payload = {**PAYLOAD, missing: ""}
+    data = offline.app.app.test_client().post("/tcm-activity-logs", json=payload).get_json()
+    assert data["success"] is False
+    assert data["error"] == "Missing required fields: all TCM and Tableau credentials are required"
+
+
+def test_extraction_schema_and_rows_without_native_execution(offline, upstream, monkeypatch):
+    captured = []
+
+    def extraction(rows, columns, path, table):
+        captured.append((rows, columns, path, table))
+        assert Path(path).parent == offline.output
+        return {"success": True, "row_count": len(rows)}
+
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
+    data = offline.app.app.test_client().post("/tcm-activity-logs", json=PAYLOAD).get_json()
+    assert data["success"] is True
+    assert len(captured) == 1
+    rows, columns, path, table = captured[0]
+    assert rows == data["events_data"]
+    assert table == "Subscription_Events"
+    assert [column[0] for column in columns] == [*HEADERS[:4], "Subscriber User Name", *HEADERS[5:]]
+    assert all(str(column[1]) == "TEXT" for column in columns)
+    assert [column[2] for column in columns] == [
+        "event_time", "event_type", "subscription_operation", "subscriber_user_id",
+        "subscriber_user_name", "metric_id", "metric_name", "initiating_user_id",
+        "initiating_user_name",
+    ]
+    assert data["hyper_file"] == Path(path).name
+    assert data["published_datasources"] == []
