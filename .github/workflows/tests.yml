@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   backend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,7 +19,8 @@ jobs:
       - run: python -m pytest -m backend -q
 
   browser:
-    runs-on: ubuntu-latest
+    # Keep the runner within the pinned Playwright version's supported OS list.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

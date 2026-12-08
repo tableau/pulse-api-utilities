@@ -14,6 +14,9 @@ python -m playwright install chromium
 
 Linux/CI needs browser OS libraries: use
 `python -m playwright install --with-deps chromium` instead.
+CI pins Ubuntu 24.04, which the pinned Playwright version supports. Do not switch
+to `ubuntu-latest` without checking compatibility: Ubuntu 26.04 failed during
+browser dependency installation, before browser tests could run.
 Installation needs package/browser-download network access. Test execution requires
 no service access, credentials, `.env`, native Hyper execution, or publication.
 
