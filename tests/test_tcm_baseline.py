@@ -34,6 +34,7 @@ PAYLOAD: dict[str, str] = {
 
 @pytest.fixture
 def upstream(offline: OfflineSafety) -> list[requests.PreparedRequest]:
+    """Install synthetic upstream contracts and return their request ledger."""
     ledger: list[requests.PreparedRequest] = []
     log_path = "/synthetic/eventType=metric_subscription_change/part-1.json"
     events: list[dict[str, str]] = [
@@ -52,6 +53,7 @@ def upstream(offline: OfflineSafety) -> list[requests.PreparedRequest]:
 
     # Synthetic JSON bodies contain nested dictionaries, lists and scalar values.
     def response(body: dict[str, Any] | str, content_type: str = "application/json") -> requests.Response:
+        """Build a successful in-memory response with JSON or text content."""
         result = requests.Response()
         result.status_code = 200
         result.encoding = "utf-8"
@@ -60,6 +62,7 @@ def upstream(offline: OfflineSafety) -> list[requests.PreparedRequest]:
         return result
 
     def dispatch(request: requests.PreparedRequest) -> requests.Response | None:
+        """Record requests and serve matching TCM, download, or Tableau contracts."""
         url = urlsplit(cast(str, request.url))
         query: dict[str, list[str]] = parse_qs(url.query)
         key: tuple[str | None, str, str, str] = (request.method, url.scheme, url.netloc, url.path)
@@ -107,6 +110,7 @@ def upstream(offline: OfflineSafety) -> list[requests.PreparedRequest]:
 
     # Assertions inside app-caught request code must also fail at fixture teardown.
     def checked_dispatch(request: requests.PreparedRequest) -> requests.Response | None:
+        """Keep contract failures visible even when app request handling catches them."""
         try:
             return dispatch(request)
         except Exception as error:
@@ -120,6 +124,7 @@ def upstream(offline: OfflineSafety) -> list[requests.PreparedRequest]:
 def test_subscription_route_results_and_real_tsv(
     offline: OfflineSafety, upstream: list[requests.PreparedRequest],
 ) -> None:
+    """Verify enriched subscription results and real exports without Hyper or publication."""
     response = offline.app.app.test_client().post("/tcm-activity-logs", json=PAYLOAD)
     assert response.status_code == 200
     data: dict[str, Any] = response.get_json()
@@ -150,6 +155,7 @@ def test_subscription_route_results_and_real_tsv(
 @pytest.mark.parametrize("missing", ["tcm_uri", "pat_token", "site_luid", "tableau_server",
                                      "tableau_site_id", "tableau_pat_name", "tableau_pat_token"])
 def test_all_seven_credentials_required_before_remote_work(offline: OfflineSafety, missing: str) -> None:
+    """Verify omitting any required credential produces the validation error."""
     payload: dict[str, str] = {**PAYLOAD, missing: ""}
     data: dict[str, Any] = offline.app.app.test_client().post("/tcm-activity-logs", json=payload).get_json()
     assert data["success"] is False
@@ -159,11 +165,13 @@ def test_all_seven_credentials_required_before_remote_work(offline: OfflineSafet
 def test_extraction_schema_and_rows_without_native_execution(
     offline: OfflineSafety, upstream: list[requests.PreparedRequest], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Verify Hyper extraction inputs and response metadata using a capture stub."""
     captured: list[tuple[list[dict[str, str]], list[tuple[str, SqlType, str]], str, str]] = []
 
     def extraction(
         rows: list[dict[str, str]], columns: list[tuple[str, SqlType, str]], path: str, table: str,
     ) -> dict[str, bool | int]:
+        """Capture extraction inputs and check output placement without running Hyper."""
         captured.append((rows, columns, path, table))
         assert Path(path).parent == offline.output
         return {"success": True, "row_count": len(rows)}

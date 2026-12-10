@@ -29,6 +29,7 @@ PANELS: dict[str, list[str]] = {
 def test_every_utility_and_local_api(
     offline_page: tuple[Page, list[str]], live_server: str, session_safety: OfflineSafety,
 ) -> None:
+    """Check every utility panel and the local API response using one driver."""
     page, blocked = offline_page
     assert len(session_safety.driver_starts) == 1
     page.goto(live_server)
@@ -52,6 +53,7 @@ def test_every_utility_and_local_api(
 def test_browser_guard_blocks_synthetic_external_fetch(
     offline_page: tuple[Page, list[str]], live_server: str,
 ) -> None:
+    """Verify external fetches fail and appear in the browser denial ledger."""
     page, blocked = offline_page
     page.goto(live_server)
     result = page.evaluate("""async () => {
