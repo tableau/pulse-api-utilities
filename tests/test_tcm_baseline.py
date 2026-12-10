@@ -1,21 +1,29 @@
+from __future__ import annotations
+
 import csv
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qs, urlsplit
 import xml.etree.ElementTree as ET
 
 import pytest
 import requests
 
+from conftest import OfflineSafety
+
+if TYPE_CHECKING:
+    from tableauhyperapi import SqlType
+
 
 pytestmark = pytest.mark.backend
 
-HEADERS = [
+HEADERS: list[str] = [
     "Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
     "Subscriber User Name or email", "Metric ID", "Metric Name",
     "Initiating User ID", "Initiating User Name",
 ]
-PAYLOAD = {
+PAYLOAD: dict[str, str] = {
     "tcm_uri": "https://tcm.invalid", "pat_token": "synthetic-tcm-pat",
     "site_luid": "log-site", "tableau_server": "https://tableau.invalid",
     "tableau_site_id": "synthetic-site", "tableau_pat_name": "synthetic-pat-name",
@@ -25,10 +33,10 @@ PAYLOAD = {
 
 
 @pytest.fixture
-def upstream(offline):
-    ledger = []
+def upstream(offline: OfflineSafety) -> list[requests.PreparedRequest]:
+    ledger: list[requests.PreparedRequest] = []
     log_path = "/synthetic/eventType=metric_subscription_change/part-1.json"
-    events = [
+    events: list[dict[str, str]] = [
         {"eventTime": "2026-01-02T01:00:00Z", "eventType": "metric_subscription_change",
          "actorUserLuid": "actor", "initiatingUserLuid": "source-initiator",
          "scopedMetricId": "direct", "subscriptionOperation": "subscribe",
@@ -42,21 +50,22 @@ def upstream(offline):
          "scopedMetricId": "direct", "subscriptionOperation": "subscribe"},
     ]
 
-    def response(body, content_type="application/json"):
+    # Synthetic JSON bodies contain nested dictionaries, lists and scalar values.
+    def response(body: dict[str, Any] | str, content_type: str = "application/json") -> requests.Response:
         result = requests.Response()
         result.status_code = 200
         result.encoding = "utf-8"
         result.headers["Content-Type"] = content_type
-        result._content = (json.dumps(body) if content_type == "application/json" else body).encode()
+        result._content = (json.dumps(body) if content_type == "application/json" else cast(str, body)).encode()
         return result
 
-    def dispatch(request):
-        url = urlsplit(request.url)
-        query = parse_qs(url.query)
-        key = (request.method, url.scheme, url.netloc, url.path)
+    def dispatch(request: requests.PreparedRequest) -> requests.Response | None:
+        url = urlsplit(cast(str, request.url))
+        query: dict[str, list[str]] = parse_qs(url.query)
+        key: tuple[str | None, str, str, str] = (request.method, url.scheme, url.netloc, url.path)
         ledger.append(request)
         if key == ("POST", "https", "tcm.invalid", "/api/v1/pat/login") and not query:
-            assert json.loads(request.body) == {"token": "synthetic-tcm-pat"}
+            assert json.loads(cast(str | bytes, request.body)) == {"token": "synthetic-tcm-pat"}
             return response({"sessionToken": "synthetic-session", "tenantId": "tenant"})
         if url.scheme == "https" and url.netloc == "tcm.invalid" and url.path == "/api/v1/tenants/tenant/sites/log-site/activitylog":
             assert request.headers["x-tableau-session-token"] == "synthetic-session"
@@ -66,17 +75,17 @@ def upstream(offline):
             }:
                 return response({"filePaths": [log_path]})
             if request.method == "POST" and not query:
-                assert json.loads(request.body) == {"tenantId": "tenant", "files": [log_path]}
+                assert json.loads(cast(str | bytes, request.body)) == {"tenantId": "tenant", "files": [log_path]}
                 return response({"files": [{"path": log_path, "url": "https://download.invalid/log.ndjson"}]})
         if key == ("GET", "https", "download.invalid", "/log.ndjson") and not query:
             assert "x-tableau-session-token" not in request.headers
             assert "X-Tableau-Auth" not in request.headers
             return response("\n".join(json.dumps(event) for event in events), "application/x-ndjson")
         if key == ("POST", "https", "tableau.invalid", "/api/3.19/auth/signin") and not query:
-            credentials = ET.fromstring(request.body).find("credentials")
+            credentials = cast(ET.Element, ET.fromstring(cast(str | bytes, request.body)).find("credentials"))
             assert credentials.attrib == {"personalAccessTokenName": "synthetic-pat-name",
                                           "personalAccessTokenSecret": "synthetic-tableau-pat"}
-            assert credentials.find("site").attrib == {"contentUrl": "synthetic-site"}
+            assert cast(ET.Element, credentials.find("site")).attrib == {"contentUrl": "synthetic-site"}
             return response('<tsResponse xmlns="http://tableau.com/api"><credentials token="synthetic-auth">'
                             '<site id="tableau-site"/><user id="actor"/></credentials></tsResponse>', "application/xml")
         if request.method == "GET" and url.scheme == "https" and url.netloc == "tableau.invalid":
@@ -97,7 +106,7 @@ def upstream(offline):
         return None
 
     # Assertions inside app-caught request code must also fail at fixture teardown.
-    def checked_dispatch(request):
+    def checked_dispatch(request: requests.PreparedRequest) -> requests.Response | None:
         try:
             return dispatch(request)
         except Exception as error:
@@ -108,19 +117,21 @@ def upstream(offline):
     return ledger
 
 
-def test_subscription_route_results_and_real_tsv(offline, upstream):
+def test_subscription_route_results_and_real_tsv(
+    offline: OfflineSafety, upstream: list[requests.PreparedRequest],
+) -> None:
     response = offline.app.app.test_client().post("/tcm-activity-logs", json=PAYLOAD)
     assert response.status_code == 200
-    data = response.get_json()
+    data: dict[str, Any] = response.get_json()
     assert data["success"] is True
     assert (data["log_count"], data["failed_count"], data["events_analyzed"],
             data["unique_users"], data["unique_metrics"]) == (1, 0, 3, 3, 2)
-    expected = [
+    expected: list[list[str]] = [
         ["2026-01-02T01:00:00Z", "metric_subscription_change", "subscribe", "subscriber", "subscriber@example.invalid", "direct", "Direct revenue", "actor", "actor@example.invalid"],
         ["2026-01-02T02:00:00Z", "metric_subscription_change", "unsubscribe", "target", "target@example.invalid", "scoped", "Definition revenue (Scoped)", "actor", "actor@example.invalid"],
         ["2026-01-02T03:00:00Z", "metric_subscription_change", "subscribe", "actor", "actor@example.invalid", "direct", "Direct revenue", "actor", "actor@example.invalid"],
     ]
-    fields = ["event_time", "event_type", "subscription_operation", "subscriber_user_id",
+    fields: list[str] = ["event_time", "event_type", "subscription_operation", "subscriber_user_id",
               "subscriber_user_name", "metric_id", "metric_name", "initiating_user_id", "initiating_user_name"]
     assert data["events_data"] == [dict(zip(fields, row)) for row in expected]
     assert Path(data["csv_file"]).name == data["csv_file"]
@@ -138,24 +149,28 @@ def test_subscription_route_results_and_real_tsv(offline, upstream):
 
 @pytest.mark.parametrize("missing", ["tcm_uri", "pat_token", "site_luid", "tableau_server",
                                      "tableau_site_id", "tableau_pat_name", "tableau_pat_token"])
-def test_all_seven_credentials_required_before_remote_work(offline, missing):
-    payload = {**PAYLOAD, missing: ""}
-    data = offline.app.app.test_client().post("/tcm-activity-logs", json=payload).get_json()
+def test_all_seven_credentials_required_before_remote_work(offline: OfflineSafety, missing: str) -> None:
+    payload: dict[str, str] = {**PAYLOAD, missing: ""}
+    data: dict[str, Any] = offline.app.app.test_client().post("/tcm-activity-logs", json=payload).get_json()
     assert data["success"] is False
     assert data["error"] == "Missing required fields: all TCM and Tableau credentials are required"
 
 
-def test_extraction_schema_and_rows_without_native_execution(offline, upstream, monkeypatch):
-    captured = []
+def test_extraction_schema_and_rows_without_native_execution(
+    offline: OfflineSafety, upstream: list[requests.PreparedRequest], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[tuple[list[dict[str, str]], list[tuple[str, SqlType, str]], str, str]] = []
 
-    def extraction(rows, columns, path, table):
+    def extraction(
+        rows: list[dict[str, str]], columns: list[tuple[str, SqlType, str]], path: str, table: str,
+    ) -> dict[str, bool | int]:
         captured.append((rows, columns, path, table))
         assert Path(path).parent == offline.output
         return {"success": True, "row_count": len(rows)}
 
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
     monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
-    data = offline.app.app.test_client().post("/tcm-activity-logs", json=PAYLOAD).get_json()
+    data: dict[str, Any] = offline.app.app.test_client().post("/tcm-activity-logs", json=PAYLOAD).get_json()
     assert data["success"] is True
     assert len(captured) == 1
     rows, columns, path, table = captured[0]

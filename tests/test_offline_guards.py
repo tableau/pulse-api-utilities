@@ -1,31 +1,38 @@
+from __future__ import annotations
+
 import http.client
 import json
 import socket
 import subprocess
 import threading
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import pytest
 import requests
 from werkzeug.serving import BaseWSGIServer
 
+from conftest import OfflineSafety
+
 
 pytestmark = pytest.mark.backend
 
 
-def test_live_server_serves_requests_with_an_idle_connection(live_server, monkeypatch):
+def test_live_server_serves_requests_with_an_idle_connection(
+    live_server: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     accepted = threading.Event()
     get_request = BaseWSGIServer.get_request
 
-    def observe_accept(server):
+    def observe_accept(server: BaseWSGIServer) -> tuple[socket.socket, tuple[str, int]]:
         connection, address = get_request(server)
         accepted.set()
         return connection, address
 
     monkeypatch.setattr(BaseWSGIServer, "get_request", observe_accept)
     url = urlsplit(live_server)
-    idle = socket.create_connection((url.hostname, url.port), timeout=2)
-    connection = http.client.HTTPConnection(url.hostname, url.port, timeout=2)
+    idle = socket.create_connection((cast(str, url.hostname), cast(int, url.port)), timeout=2)
+    connection = http.client.HTTPConnection(cast(str, url.hostname), url.port, timeout=2)
     try:
         # Prove the server accepted the idle socket before sending a second request.
         assert accepted.wait(timeout=2), "Server did not accept the idle connection"
@@ -41,10 +48,13 @@ def test_live_server_serves_requests_with_an_idle_connection(live_server, monkey
         connection.close()
 
 
-def test_requests_guard_blocks_before_transport(monkeypatch, offline):
-    transport_calls = []
+def test_requests_guard_blocks_before_transport(
+    monkeypatch: pytest.MonkeyPatch, offline: OfflineSafety,
+) -> None:
+    transport_calls: list[bool] = []
 
-    def harmless_transport(*args, **kwargs):
+    # Adapter.send arguments are irrelevant: this sentinel must never be reached.
+    def harmless_transport(*args: Any, **kwargs: Any) -> requests.Response:
         transport_calls.append(True)
         response = requests.Response()
         response.status_code = 200
@@ -58,7 +68,7 @@ def test_requests_guard_blocks_before_transport(monkeypatch, offline):
     assert offline.violations.pop() == "HTTP denied: GET https://unexpected.invalid/canary"
 
 
-def test_socket_guard_does_not_allow_arbitrary_loopback(offline):
+def test_socket_guard_does_not_allow_arbitrary_loopback(offline: OfflineSafety) -> None:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -69,14 +79,14 @@ def test_socket_guard_does_not_allow_arbitrary_loopback(offline):
     assert offline.violations.pop() == f"Socket denied: {address}"
 
 
-def test_dns_guard_blocks_before_resolver(offline):
+def test_dns_guard_blocks_before_resolver(offline: OfflineSafety) -> None:
     # Numeric documentation-only IP avoids actual DNS even during the red run.
     with pytest.raises(AssertionError, match="DNS denied"):
         socket.getaddrinfo("192.0.2.1", 443)
     assert offline.violations.pop() == "DNS denied: 192.0.2.1:443"
 
 
-def test_native_process_guard(offline):
+def test_native_process_guard(offline: OfflineSafety) -> None:
     with pytest.raises(AssertionError, match="Process denied"):
         subprocess.Popen(["synthetic-hyper-sentinel"])
     assert offline.violations.pop() == "Process denied: synthetic-hyper-sentinel"
@@ -85,13 +95,13 @@ def test_native_process_guard(offline):
 @pytest.mark.parametrize("name", ["HyperProcess", "create_hyper_extract_from_data",
                                  "create_multi_table_hyper_extract", "publish_hyper_file",
                                  "publish_datasource_file"])
-def test_native_and_publication_boundaries_denied(offline, name):
+def test_native_and_publication_boundaries_denied(offline: OfflineSafety, name: str) -> None:
     with pytest.raises(AssertionError, match="Native/publication denied"):
         getattr(offline.app, name)()
     assert offline.violations.pop() == f"Native/publication denied: {name}"
 
 
-def test_module_write_guard_and_output_destination(offline):
+def test_module_write_guard_and_output_destination(offline: OfflineSafety) -> None:
     forbidden = __file__ + ".forbidden"
     with pytest.raises(AssertionError, match="Write denied"):
         offline.app.open(forbidden, "w")
@@ -102,7 +112,7 @@ def test_module_write_guard_and_output_destination(offline):
     assert (offline.output / "allowed.txt").read_text() == "synthetic temporary output"
 
 
-def test_app_caught_request_still_leaves_failure_ledger(offline):
+def test_app_caught_request_still_leaves_failure_ledger(offline: OfflineSafety) -> None:
     result = offline.app.tcm_login("https://unexpected.invalid", "synthetic-pat")
     assert result["success"] is False
     assert offline.violations == ["HTTP denied: POST https://unexpected.invalid/api/v1/pat/login"]

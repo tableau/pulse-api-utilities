@@ -1,4 +1,8 @@
+from __future__ import annotations
+
 import builtins
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
 import http.client
 import importlib
 import json
@@ -9,31 +13,51 @@ import subprocess
 import threading
 import time
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
+from typing import Any, IO, Never, TypeVar, cast
 
 import pytest
 import requests
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import (
+    Page, Playwright, Request as BrowserRequest, Route, WebSocketRoute, sync_playwright,
+)
+from pytest_playwright import CreateContextCallback
 from pytest_playwright.pytest_playwright import ArtifactsRecorder
-from werkzeug.serving import make_server
+from requests import PreparedRequest, Response
+from werkzeug.serving import BaseWSGIServer, make_server
+
+
+@dataclass
+class OfflineSafety:
+    violations: list[str] = field(default_factory=list)
+    dispatch: Callable[[PreparedRequest], Response | None] | None = None
+    loopback: set[tuple[str, int]] = field(default_factory=set)
+    driver_starts: list[list[str]] = field(default_factory=list)
+    # Initialized only by offline, before yielding to per-test consumers.
+    output: Path = field(init=False)
+    # The imported app module also receives test-only, dynamically patched attributes.
+    app: Any = field(init=False)
+
+
+_ConnectResult = TypeVar("_ConnectResult", int, None)
 
 
 @pytest.fixture(scope="session", autouse=True)
-def session_safety():
+def session_safety() -> Iterator[OfflineSafety]:
     with pytest.MonkeyPatch.context() as monkeypatch:
         safety = _install_session_guards(monkeypatch)
         yield safety
         assert safety.violations == [], f"Unexpected session effects: {safety.violations}"
 
 
-def _install_session_guards(monkeypatch):
-    safety = SimpleNamespace(violations=[], dispatch=None, loopback=set(), driver_starts=[])
+def _install_session_guards(monkeypatch: pytest.MonkeyPatch) -> OfflineSafety:
+    safety = OfflineSafety()
 
-    def deny(message):
+    def deny(message: str) -> Never:
         safety.violations.append(message)
         raise AssertionError(message)
 
-    def send(session, request, **kwargs):
+    # Forwarded arguments retain the generic signatures of the patched APIs.
+    def send(session: requests.Session, request: PreparedRequest, **kwargs: Any) -> Response:
         if safety.dispatch is not None:
             response = safety.dispatch(request)
             if response is not None:
@@ -46,61 +70,93 @@ def _install_session_guards(monkeypatch):
     connect_ex = socket.socket.connect_ex
     getaddrinfo = socket.getaddrinfo
 
-    def guarded_getaddrinfo(host, port, *args, **kwargs):
+    def guarded_getaddrinfo(
+        host: str | bytes | None, port: str | bytes | int | None, *args: Any, **kwargs: Any,
+    ) -> list[tuple[socket.AddressFamily, socket.SocketKind, int, str,
+                    tuple[str, int] | tuple[str, int, int, int]]]:
         if (host, port) in safety.loopback or (host, port) == ("127.0.0.1", 0):
             return getaddrinfo(host, port, *args, **kwargs)
         deny(f"DNS denied: {host}:{port}")
 
-    def guarded_connect(sock, address, operation):
+    def guarded_connect(
+        sock: socket.socket, address: str | bytes | tuple[str, int] | tuple[str, int, int, int],
+        operation: Callable[
+            [socket.socket, str | bytes | tuple[str, int] | tuple[str, int, int, int]],
+            _ConnectResult,
+        ],
+    ) -> _ConnectResult:
         # Unix sockets/socketpairs are IPC for the Playwright driver, not IP egress.
         if sock.family == socket.AF_UNIX or address in safety.loopback:
             return operation(sock, address)
         deny(f"Socket denied: {address}")
 
+    def guarded_socket_connect(
+        sock: socket.socket, address: str | bytes | tuple[str, int] | tuple[str, int, int, int],
+    ) -> None:
+        return guarded_connect(sock, address, connect)
+
+    def guarded_socket_connect_ex(
+        sock: socket.socket, address: str | bytes | tuple[str, int] | tuple[str, int, int, int],
+    ) -> int:
+        return guarded_connect(sock, address, connect_ex)
+
+    def deny_datagram(*args: Any, **kwargs: Any) -> Never:
+        deny("Datagram denied")
+
     monkeypatch.setattr(requests.sessions.Session, "send", send)
-    monkeypatch.setattr(socket.socket, "connect", lambda s, a: guarded_connect(s, a, connect))
-    monkeypatch.setattr(socket.socket, "connect_ex", lambda s, a: guarded_connect(s, a, connect_ex))
-    monkeypatch.setattr(socket.socket, "sendto", lambda *a, **kw: deny("Datagram denied"))
+    monkeypatch.setattr(socket.socket, "connect", guarded_socket_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", guarded_socket_connect_ex)
+    monkeypatch.setattr(socket.socket, "sendto", deny_datagram)
     monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
 
     popen = subprocess.Popen
 
-    def guarded_popen(args, *a, **kw):
+    def guarded_popen(
+        args: str | bytes | os.PathLike[str] | os.PathLike[bytes]
+        | Sequence[str | bytes | os.PathLike[str] | os.PathLike[bytes]],
+        *a: Any, **kw: Any,
+    ) -> subprocess.Popen[str] | subprocess.Popen[bytes]:
         import playwright
 
         driver = Path(playwright.__file__).parent / "driver"
-        expected = [str(driver / "node"), str(driver / "package" / "cli.js"), "run-driver"]
+        expected: list[str] = [str(driver / "node"), str(driver / "package" / "cli.js"), "run-driver"]
         if (isinstance(args, (list, tuple)) and list(args) == expected
                 and not kw.get("shell") and kw.get("executable") in (None, expected[0])):
-            safety.driver_starts.append(list(args))
+            safety.driver_starts.append(cast(list[str], list(args)))
             return popen(args, *a, **kw)
         deny(f"Process denied: {args[0] if isinstance(args, (list, tuple)) else args}")
 
+    def deny_shell(*args: Any) -> Never:
+        deny("Shell denied")
+
     monkeypatch.setattr(subprocess, "Popen", guarded_popen)
-    monkeypatch.setattr(os, "system", lambda *a: deny("Shell denied"))
+    monkeypatch.setattr(os, "system", deny_shell)
     return safety
 
 
 @pytest.fixture(scope="session")
-def playwright(session_safety):
+def playwright(session_safety: OfflineSafety) -> Iterator[Playwright]:
     # Explicit dependency keeps Python guards active through driver startup and stop.
     with sync_playwright() as instance:
         yield instance
 
 
 @pytest.fixture(autouse=True)
-def offline(monkeypatch, session_safety):
+def offline(monkeypatch: pytest.MonkeyPatch, session_safety: OfflineSafety) -> Iterator[OfflineSafety]:
     safety = session_safety
     assert safety.violations == []
 
-    def deny(message):
+    def deny(message: str) -> Never:
         safety.violations.append(message)
         raise AssertionError(message)
 
-    module = importlib.import_module("app")
+    module: Any = importlib.import_module("app")
     for name in ("HyperProcess", "create_hyper_extract_from_data", "create_multi_table_hyper_extract",
                  "publish_hyper_file", "publish_datasource_file"):
-        monkeypatch.setattr(module, name, lambda *a, _name=name, **kw: deny(f"Native/publication denied: {_name}"), raising=False)
+        def deny_native(*args: Any, _name: str = name, **kwargs: Any) -> Never:
+            deny(f"Native/publication denied: {_name}")
+
+        monkeypatch.setattr(module, name, deny_native, raising=False)
     monkeypatch.setattr(module, "HYPER_AVAILABLE", False)
     monkeypatch.setitem(module.app.config, "TESTING", True)
     with TemporaryDirectory(prefix="tcm-offline-") as directory:
@@ -108,7 +164,10 @@ def offline(monkeypatch, session_safety):
         safety.app = module
         monkeypatch.setattr(module, "__file__", str(safety.output / "app.py"))
 
-        def guarded_open(file, mode="r", *a, **kw):
+        def guarded_open(
+            file: str | os.PathLike[str],
+            mode: str = "r", *a: Any, **kw: Any,
+        ) -> IO[str] | IO[bytes]:
             if any(flag in mode for flag in "wax+"):
                 if not Path(file).resolve().is_relative_to(safety.output):
                     deny(f"Write denied: {file}")
@@ -124,9 +183,9 @@ def offline(monkeypatch, session_safety):
 
 
 @pytest.fixture
-def live_server(offline):
-    server = make_server("127.0.0.1", 0, offline.app.app, threaded=True)
-    address = ("127.0.0.1", server.server_port)
+def live_server(offline: OfflineSafety) -> Iterator[str]:
+    server: BaseWSGIServer = make_server("127.0.0.1", 0, offline.app.app, threaded=True)
+    address: tuple[str, int] = ("127.0.0.1", server.server_port)
     offline.loopback.add(address)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     started = False
@@ -161,25 +220,31 @@ def live_server(offline):
 
 
 @pytest.fixture
-def _artifacts_recorder(request, output_path, playwright, pytestconfig,
-                        _pw_artifacts_folder, offline):
+def _artifacts_recorder(
+    request: pytest.FixtureRequest, output_path: str, playwright: Playwright,
+    pytestconfig: pytest.Config, _pw_artifacts_folder: TemporaryDirectory[str],
+    offline: OfflineSafety,
+) -> Iterator[ArtifactsRecorder]:
     # Pinned plugin 0.7.0 only checks rep_call; safety failures can occur in teardown.
     recorder = ArtifactsRecorder(pytestconfig, request, output_path, playwright,
                                  _pw_artifacts_folder)
     yield recorder
-    report = getattr(request.node, "rep_call", None)
+    report: pytest.TestReport | None = getattr(request.node, "rep_call", None)
     failed = (report is None or report.failed or bool(offline.violations)
               or getattr(request.node, "offline_browser_failed", False))
     recorder.did_finish_test(failed)
 
 
 @pytest.fixture
-def offline_page(new_context, live_server, offline, request):
+def offline_page(
+    new_context: CreateContextCallback, live_server: str, offline: OfflineSafety,
+    request: pytest.FixtureRequest,
+) -> Iterator[tuple[Page, list[str]]]:
     context = new_context(service_workers="block")
-    blocked = []
+    blocked: list[str] = []
 
-    def route_request(route):
-        request = route.request
+    def route_request(route: Route) -> None:
+        request: BrowserRequest = route.request
         if request.method != "GET" or request.url not in {f"{live_server}/", f"{live_server}/api/hello"}:
             blocked.append(f"{request.method} {request.url}")
             route.abort("blockedbyclient")
@@ -196,7 +261,7 @@ def offline_page(new_context, live_server, offline, request):
             blocked.append(f"Route failed: {request.url}: {error}")
             route.abort("failed")
 
-    def deny_websocket(websocket):
+    def deny_websocket(websocket: WebSocketRoute) -> None:
         blocked.append(f"WebSocket denied: {websocket.url}")
         websocket.close()
 
@@ -210,9 +275,9 @@ def offline_page(new_context, live_server, offline, request):
             # Use the plugin-wrapped close to stop tracing and unregister the context.
             context.close()
         except Exception:
-            request.node.offline_browser_failed = True
+            setattr(request.node, "offline_browser_failed", True)
             raise
         finally:
             if blocked or offline.violations:
-                request.node.offline_browser_failed = True
+                setattr(request.node, "offline_browser_failed", True)
         assert blocked == [], f"Unexpected browser requests (including caught errors): {blocked}"
