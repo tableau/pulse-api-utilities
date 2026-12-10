@@ -203,6 +203,7 @@ def offline(monkeypatch: pytest.MonkeyPatch, session_safety: OfflineSafety) -> I
 @pytest.fixture
 def live_server(offline: OfflineSafety) -> Iterator[str]:
     """Yield a ready loopback app URL, then stop the server and revoke access."""
+    # Threaded handling keeps an idle connection from blocking other requests.
     server: BaseWSGIServer = make_server("127.0.0.1", 0, offline.app.app, threaded=True)
     address: tuple[str, int] = ("127.0.0.1", server.server_port)
     offline.loopback.add(address)
@@ -245,6 +246,7 @@ def _artifacts_recorder(
     offline: OfflineSafety,
 ) -> Iterator[ArtifactsRecorder]:
     """Yield a recorder that retains failure artifacts for safety violations too."""
+    # Private pinned plugin API: recheck this override when upgrading pytest-playwright.
     # Pinned plugin 0.7.0 only checks rep_call; safety failures can occur in teardown.
     recorder = ArtifactsRecorder(pytestconfig, request, output_path, playwright,
                                  _pw_artifacts_folder)
