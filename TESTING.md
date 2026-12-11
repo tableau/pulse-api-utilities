@@ -14,16 +14,14 @@ python -m playwright install chromium
 
 On Linux, install Chromium's OS libraries as well by replacing the last command with
 `python -m playwright install --with-deps chromium` (may require elevated privileges).
-The [CI workflow](.github/workflows/tests.yml) uses Ubuntu 24.04 for compatibility
-with the pinned Playwright version. Recheck OS support before changing that runner
-or upgrading [test dependencies](requirements-test.txt).
+Ubuntu 24.04 is supported by the pinned Playwright version. Check OS support when
+setting up Linux or upgrading [test dependencies](requirements-test.txt).
 Installation requires package and browser-download network access; test execution
 needs no real service credentials or `.env`.
 
 Backend-only runs still require both Python dependency files, including the
 Playwright pytest plugin imported by the shared fixtures, but do not require the
-Chromium binary. Skip the browser-install command for backend-only setup; the CI
-backend job likewise does not install a browser.
+Chromium binary. Skip the browser-install command for backend-only setup.
 
 ## Run Tests
 
@@ -41,14 +39,11 @@ python -m pytest -m browser --headed -q
 
 Optionally add `--slowmo 200` to slow browser actions for inspection.
 [pytest.ini](pytest.ini) selects Chromium, rejects unknown markers, and retains
-traces on failure. CI runs both backend and browser jobs when a pull request is
-opened or reopened and whenever new commits are pushed to its head branch. This
-applies to PRs targeting any branch in either a fork or the upstream repository.
-There are no standalone push or post-merge runs. Actions must be enabled in the
-PR's destination repository; fork-contributor runs may require maintainer approval.
-Policy is that both checks must pass before merge; the workflow does not enforce
-required checks or branch protection. Passing tests do not authorize merge or
-deployment.
+traces on failure. This suite currently has no configured PR automation: the
+attempted workflow did not run on the upstream PR and has been removed. Run both
+groups manually after changes and record
+the results in the PR before merging. Other repository checks do not establish
+that this suite passed. Passing tests do not authorize merge or deployment.
 
 ## Inspect Failures
 
@@ -58,8 +53,10 @@ Open a retained browser trace, substituting its actual path:
 python -m playwright show-trace test-results/<test>/trace.zip
 ```
 
-CI uploads failure artifacts from `test-results/` for seven days. Use synthetic
-inputs only: traces can contain page data and network bodies.
+Failure traces are retained locally under `test-results/`; they are not uploaded
+automatically. Use synthetic inputs only: traces can contain page data and network
+bodies. Inspect or preserve needed traces before rerunning tests, which may clear
+previous artifacts.
 
 ## Coverage And Safety
 
