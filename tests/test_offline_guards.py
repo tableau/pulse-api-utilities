@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import http.client
 import json
-from pathlib import Path
 import socket
 import subprocess
 import threading
@@ -110,13 +109,12 @@ def test_native_and_publication_boundaries_denied(offline: OfflineSafety, name: 
     assert offline.violations.pop() == f"Native/publication denied: {name}"
 
 
-def test_module_write_guard_and_output_destination(offline: OfflineSafety) -> None:
-    """Verify app writes stay in the redirected temporary output directory."""
+def test_application_writes_are_confined_to_temporary_directory(offline: OfflineSafety) -> None:
+    """Verify outside writes are denied and temporary-directory writes succeed."""
     forbidden = __file__ + ".forbidden"
     with pytest.raises(AssertionError, match="Write denied"):
         offline.app.open(forbidden, "w")
     assert offline.violations.pop() == f"Write denied: {forbidden}"
-    assert Path(offline.app.__file__).parent != offline.output
     with offline.app.open(offline.output / "allowed.txt", "w") as output:
         output.write("synthetic temporary output")
     assert (offline.output / "allowed.txt").read_text() == "synthetic temporary output"

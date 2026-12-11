@@ -17,7 +17,7 @@ def test_unavailable_extraction_never_uses_native_symbols(
     offline: OfflineSafety, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Return the existing installation error before touching native types."""
-    for name in ("SqlType", "Telemetry", "TableDefinition", "Connection", "Inserter"):
+    for name in ("SqlType", "TableDefinition", "TableName", "Connection", "Inserter", "Telemetry"):
         monkeypatch.delattr(offline.app, name, raising=False)
     assert offline.extract([], [("Value", "text", "value")], "unused.hyper") == {
         "success": False,
