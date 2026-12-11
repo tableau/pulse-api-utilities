@@ -62,7 +62,12 @@ previous artifacts.
 
 - [TCM baseline](tests/test_tcm_baseline.py): real Flask route, subscription
   parsing/enrichment, credential validation, TSV output, and extraction-input schema
-  through a controlled double, not native Hyper execution.
+  through a controlled double, not native Hyper execution. Publication captures cover
+  default/explicit targets and retained rows/exports after extraction or publication
+  failure; they do not contact Tableau or produce valid Hyper files.
+- [TCM extraction](tests/test_tcm_extraction.py): logical `text` descriptors become
+  native column types inside the existing helper, using controlled native doubles;
+  unavailable types and conversion failures do not start Hyper.
 - [Browser smoke](tests/test_browser_smoke.py): real page, utility forms and Back
   navigation, local API connection check, and blocked synthetic external fetch.
 - [Offline guards](tests/test_offline_guards.py): network/process/native/write
@@ -76,6 +81,12 @@ except explicit controlled doubles. Do not connect tests to real services or sub
 unrelated utility forms. Unexpected effects must fail even when application code
 catches the error. Only the test-owned loopback endpoint and installed Playwright
 driver are allowed for their respective network/process boundaries.
+
+The TCM route reads Flask config `TCM_EXPORT_DIRECTORY` once per export request;
+when unset it still writes beside `app.py`. The fixture overrides this config with
+a cleaned-up temporary directory, without changing module `__file__`. Default-path
+tests intercept writes in memory. This setting does not create directories or
+redirect unrelated utility/CLI outputs, and is not a request or environment setting.
 
 These guards are not an OS sandbox: Python monkeypatches do not intercept
 Chromium/Node internals or arbitrary foreign-library syscalls. This suite does not
