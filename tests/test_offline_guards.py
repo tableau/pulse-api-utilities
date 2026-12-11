@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.client
 import json
+from pathlib import Path
 import socket
 import subprocess
 import threading
@@ -115,7 +116,7 @@ def test_module_write_guard_and_output_destination(offline: OfflineSafety) -> No
     with pytest.raises(AssertionError, match="Write denied"):
         offline.app.open(forbidden, "w")
     assert offline.violations.pop() == f"Write denied: {forbidden}"
-    assert offline.app.__file__ == str(offline.output / "app.py")
+    assert Path(offline.app.__file__).parent != offline.output
     with offline.app.open(offline.output / "allowed.txt", "w") as output:
         output.write("synthetic temporary output")
     assert (offline.output / "allowed.txt").read_text() == "synthetic temporary output"

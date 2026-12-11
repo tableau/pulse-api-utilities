@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import csv
+from io import StringIO
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 import xml.etree.ElementTree as ET
 
@@ -11,10 +12,6 @@ import pytest
 import requests
 
 from conftest import OfflineSafety
-
-if TYPE_CHECKING:
-    from tableauhyperapi import SqlType
-
 
 pytestmark = pytest.mark.backend
 
@@ -255,16 +252,17 @@ def test_extraction_schema_and_rows_without_native_execution(
     offline: OfflineSafety, upstream: list[requests.PreparedRequest], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify Hyper extraction inputs and response metadata using a capture stub."""
-    captured: list[tuple[list[dict[str, str]], list[tuple[str, SqlType, str]], str, str]] = []
+    captured: list[tuple[list[dict[str, str]], list[tuple[str, str, str]], str, str]] = []
 
     def extraction(
-        rows: list[dict[str, str]], columns: list[tuple[str, SqlType, str]], path: str, table: str,
+        rows: list[dict[str, str]], columns: list[tuple[str, str, str]], path: str, table: str,
     ) -> dict[str, bool | int]:
         """Capture extraction inputs and check output placement without running Hyper."""
         captured.append((rows, columns, path, table))
-        assert Path(path).parent == offline.output
         return {"success": True, "row_count": len(rows)}
 
+    for name in ("SqlType", "TableDefinition", "TableName", "Connection", "Inserter", "Telemetry"):
+        monkeypatch.delattr(offline.app, name, raising=False)
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
     monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
     response = offline.app.app.test_client().post("/tcm-activity-logs", json=PAYLOAD)
@@ -274,8 +272,139 @@ def test_extraction_schema_and_rows_without_native_execution(
     rows, columns, path, table = captured[0]
     assert rows == data["events_data"]
     assert table == "Subscription_Events"
-    assert [column[0] for column in columns] == [*HEADERS[:4], "Subscriber User Name", *HEADERS[5:]]
-    assert all(str(column[1]) == "TEXT" for column in columns)
-    assert [column[2] for column in columns] == EVENT_FIELDS
+    assert columns == [
+        ("Event Time", "text", "event_time"),
+        ("Event Type", "text", "event_type"),
+        ("Subscription Operation", "text", "subscription_operation"),
+        ("Subscriber User ID", "text", "subscriber_user_id"),
+        ("Subscriber User Name", "text", "subscriber_user_name"),
+        ("Metric ID", "text", "metric_id"),
+        ("Metric Name", "text", "metric_name"),
+        ("Initiating User ID", "text", "initiating_user_id"),
+        ("Initiating User Name", "text", "initiating_user_name"),
+    ]
+    assert Path(path).parent == offline.output
     assert data["hyper_file"] == Path(path).name
     assert data["published_datasources"] == []
+
+
+@pytest.mark.parametrize("configured", [False, True], ids=["default", "configured"])
+def test_export_destinations_at_request_time(
+    offline: OfflineSafety, upstream: list[requests.PreparedRequest],
+    monkeypatch: pytest.MonkeyPatch, configured: bool,
+) -> None:
+    """Capture all export destinations without writing beside application code."""
+    destination = offline.output / "selected" if configured else Path(offline.app.__file__).parent
+    if configured:
+        monkeypatch.setitem(offline.app.app.config, "TCM_EXPORT_DIRECTORY", str(destination))
+    else:
+        monkeypatch.delitem(offline.app.app.config, "TCM_EXPORT_DIRECTORY", raising=False)
+    writes: list[Path] = []
+    extracts: list[Path] = []
+
+    def capture_open(path: str, *args: Any, **kwargs: Any) -> StringIO:
+        """Keep default-path coverage entirely in memory."""
+        writes.append(Path(path))
+        return StringIO()
+
+    def extraction(*args: Any) -> dict[str, bool | int]:
+        """Record the third output without launching Hyper."""
+        extracts.append(Path(args[2]))
+        return {"success": True, "row_count": len(args[0])}
+
+    monkeypatch.setattr(offline.app, "open", capture_open)
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
+    response = offline.app.app.test_client().post("/tcm-activity-logs", json=PAYLOAD)
+    data = response.get_json()
+    assert response.status_code == 200
+    assert data["success"] is True
+    assert writes == [destination / data["csv_file"], destination / data["output_file"]]
+    assert extracts == [destination / data["hyper_file"]]
+
+
+@pytest.mark.parametrize("scenario", [
+    "default-target", "explicit-target", "not-requested", "extraction-failed",
+    "publication-failed", "hyper-unavailable",
+])
+def test_publication_contract_and_retained_exports(
+    offline: OfflineSafety, upstream: list[requests.PreparedRequest],
+    monkeypatch: pytest.MonkeyPatch, scenario: str,
+) -> None:
+    """Characterize publication arguments and retained real exports at safe boundaries."""
+    extracted: list[tuple[Any, ...]] = []
+    published: list[tuple[Any, ...]] = []
+
+    def extraction(*args: Any) -> dict[str, Any]:
+        """Capture extraction inputs without creating a pretend valid Hyper file."""
+        extracted.append(args)
+        if scenario == "extraction-failed":
+            return {"success": False, "error": "synthetic extraction failure"}
+        return {"success": True, "row_count": len(args[0])}
+
+    def publication(*args: Any) -> dict[str, Any]:
+        """Capture remote target arguments and return a controlled outcome."""
+        published.append(args)
+        if scenario == "publication-failed":
+            return {"success": False, "error": "synthetic publication failure"}
+        return {"success": True, "datasource_id": "synthetic-datasource",
+                "web_url": "https://tableau.invalid/synthetic-datasource"}
+
+    # No assertions inside doubles: the route catches exceptions from these calls.
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", scenario != "hyper-unavailable")
+    monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
+    monkeypatch.setattr(offline.app, "publish_hyper_file", publication)
+    payload: dict[str, Any] = {**PAYLOAD, "publish_datasources": scenario != "not-requested"}
+    project, prefix = "Default", "TCM Activity"
+    if scenario == "explicit-target":
+        payload.update(project_name="  Synthetic Project  ", datasource_prefix="  Synthetic Prefix  ")
+        project, prefix = "Synthetic Project", "Synthetic Prefix"
+    response = offline.app.app.test_client().post("/tcm-activity-logs", json=payload)
+    data = response.get_json()
+    assert response.status_code == 200
+    assert data["success"] is True
+    assert data["summary"] == "Downloaded 1 logs, analyzed 3 events"
+    assert len(data["events_data"]) == data["events_analyzed"] == 3
+    with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as export:
+        assert list(csv.reader(export, delimiter="\t")) == [
+            HEADERS,
+            *[[row[field] for field in EVENT_FIELDS] for row in reversed(data["events_data"])],
+        ]
+    raw = (offline.output / data["output_file"]).read_text()
+    assert "TABLEAU CLOUD MANAGER - METRIC SUBSCRIPTION CHANGE LOGS" in raw
+    assert '"subscriberUserLuid": "subscriber"' in raw
+    assert sorted(path.suffix for path in offline.output.iterdir()) == [".csv", ".txt"]
+    messages = data["results"]
+    if scenario == "hyper-unavailable":
+        assert extracted == []
+    else:
+        assert len(extracted) == 1
+        assert extracted[0][0] == data["events_data"]
+        assert Path(extracted[0][2]).parent == offline.output
+        assert extracted[0][3] == "Subscription_Events"
+    if scenario in {"not-requested", "extraction-failed", "hyper-unavailable"}:
+        assert published == []
+    else:
+        assert published == [(
+            "https://tableau.invalid", "tableau-site", "synthetic-auth", project,
+            f"{prefix} - Subscription Events", extracted[0][2], "3.19",
+        )]
+    if scenario in {"default-target", "explicit-target"}:
+        assert data["published_datasources"] == [{
+            "name": f"{prefix} - Subscription Events", "id": "synthetic-datasource",
+            "url": "https://tableau.invalid/synthetic-datasource",
+        }]
+        assert {"success": True, "message": "     ✅ Published successfully"} in messages
+    else:
+        assert data["published_datasources"] == []
+    if scenario == "extraction-failed":
+        assert {"success": False, "message": "  ⚠️  Hyper extract failed: synthetic extraction failure"} in messages
+    if scenario == "publication-failed":
+        assert {"success": False, "message": "     ❌ Failed: synthetic publication failure"} in messages
+    if scenario == "hyper-unavailable":
+        assert {"success": False, "message": "\n⚠️  Cannot publish: tableauhyperapi not installed"} in messages
+        assert {"success": True, "message": "   Run: pip install tableauhyperapi"} in messages
+    if scenario in {"extraction-failed", "hyper-unavailable"}:
+        assert data["hyper_file"] is None
+    else:
+        assert data["hyper_file"] == Path(extracted[0][2]).name

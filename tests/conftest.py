@@ -38,6 +38,7 @@ class OfflineSafety:
     output: Path = field(init=False)
     # The imported app module also receives test-only, dynamically patched attributes.
     app: Any = field(init=False)
+    extract: Callable[..., dict[str, Any]] = field(init=False)
 
     def deny(self, message: str) -> Never:
         """Record a safety violation before raising, even if the caller catches it."""
@@ -160,6 +161,7 @@ def offline(monkeypatch: pytest.MonkeyPatch, session_safety: OfflineSafety) -> I
     assert safety.violations == []
 
     module: Any = importlib.import_module("app")
+    safety.extract = module.create_hyper_extract_from_data
     for name in ("HyperProcess", "create_hyper_extract_from_data", "create_multi_table_hyper_extract",
                  "publish_hyper_file", "publish_datasource_file"):
         def deny_native(*args: Any, _name: str = name, **kwargs: Any) -> Never:
@@ -172,7 +174,7 @@ def offline(monkeypatch: pytest.MonkeyPatch, session_safety: OfflineSafety) -> I
     with TemporaryDirectory(prefix="tcm-offline-") as directory:
         safety.output = Path(directory).resolve()
         safety.app = module
-        monkeypatch.setattr(module, "__file__", str(safety.output / "app.py"))
+        monkeypatch.setitem(module.app.config, "TCM_EXPORT_DIRECTORY", str(safety.output))
 
         def guarded_open(
             file: str | os.PathLike[str],
