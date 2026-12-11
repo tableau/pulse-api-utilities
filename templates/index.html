@@ -2317,29 +2317,30 @@
                 `;
             }
             
-            // Show Pulse Activity Log Events Table (columns come from the server)
+            // Show Subscription Events Table
             console.log('Checking events_data:', result.events_data);
             if (result.events_data && result.events_data.length > 0) {
                 console.log('Rendering events table with', result.events_data.length, 'rows');
-                // Fall back to the row keys if the server sent no column list, so the table is never headerless
-                const columns = (result.columns && result.columns.length)
-                    ? result.columns
-                    : Object.keys(result.events_data[0]).map(key => ({ key: key, label: key }));
-                const idColumns = ['subscriber_user_id', 'metric_id', 'initiating_user_id', 'definition_id', 'data_source_id'];
                 
                 // Add CSV download button
                 let eventsTableHTML = '<div class="result-item" style="margin-top: 20px; padding: 15px; background-color: white; border-radius: 8px;">';
                 eventsTableHTML += '<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">';
-                eventsTableHTML += '<h3 style="margin: 0; color: #333;">📊 Pulse Activity Log Events (' + result.events_data.length + ' events)</h3>';
+                eventsTableHTML += '<h3 style="margin: 0; color: #333;">📊 Subscription Events (' + result.events_data.length + ' events)</h3>';
                 eventsTableHTML += '<button onclick="downloadEventsCSV()" class="button" style="padding: 8px 16px; font-size: 14px;">📥 Download CSV</button>';
                 eventsTableHTML += '</div>';
                 eventsTableHTML += '<div style="overflow-x: auto; max-height: 500px; overflow-y: auto;">';
                 eventsTableHTML += '<table id="eventsTable" style="width: 100%; border-collapse: collapse; font-size: 12px; background-color: white;">';
                 eventsTableHTML += '<thead style="position: sticky; top: 0; z-index: 1;">';
                 eventsTableHTML += '<tr style="background-color: #f5f5f5; border-bottom: 2px solid #ddd;">';
-                columns.forEach(col => {
-                    eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">' + col.label + '</th>';
-                });
+                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Event Time</th>';
+                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Event Type</th>';
+                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Subscription Operation</th>';
+                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Subscriber User ID</th>';
+                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Subscriber User Name</th>';
+                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Metric ID</th>';
+                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Metric Name</th>';
+                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Initiating User ID</th>';
+                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Initiating User Name</th>';
                 eventsTableHTML += '</tr>';
                 eventsTableHTML += '</thead>';
                 eventsTableHTML += '<tbody>';
@@ -2351,12 +2352,15 @@
                 displayEvents.forEach((row, index) => {
                     const bgColor = index % 2 === 0 ? '#fff' : '#f9f9f9';
                     eventsTableHTML += '<tr style="background-color: ' + bgColor + ';">';
-                    columns.forEach(col => {
-                        const cellStyle = idColumns.includes(col.key)
-                            ? 'font-family: monospace; font-size: 10px;'
-                            : 'white-space: nowrap;';
-                        eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; ' + cellStyle + '">' + (row[col.key] || '') + '</td>';
-                    });
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + (row.event_time || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + (row.event_type || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + (row.subscription_operation || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + (row.subscriber_user_id || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + (row.subscriber_user_name || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + (row.metric_id || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + (row.metric_name || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + (row.initiating_user_id || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + (row.initiating_user_name || '') + '</td>';
                     eventsTableHTML += '</tr>';
                 });
                 
@@ -2376,7 +2380,6 @@
                 
                 // Store events data globally for CSV download
                 window.tcmEventsData = result.events_data;
-                window.tcmEventsColumns = columns;
                 
                 resultsHTML += eventsTableHTML;
                 console.log('Events table HTML added, length:', eventsTableHTML.length);
@@ -2385,7 +2388,7 @@
             }
             
             console.log('Final HTML length:', resultsHTML.length);
-            console.log('HTML contains events table?', resultsHTML.includes('📊 Pulse Activity Log Events'));
+            console.log('HTML contains events table?', resultsHTML.includes('📊 Subscription Events'));
             
             resultsDiv.innerHTML = resultsHTML;
             document.getElementById('results').style.display = 'block';
@@ -2870,14 +2873,36 @@
             }
             
             // Create CSV content with tab separator (matching the server-side format)
-            const columns = window.tcmEventsColumns || Object.keys(window.tcmEventsData[0]).map(key => ({ key: key, label: key }));
-            let csvContent = columns.map(col => col.label).join('\t') + '\n';
+            const headers = [
+                'Event Time',
+                'Event Type',
+                'Subscription Operation',
+                'Subscriber User ID',
+                'Subscriber User Name or email',
+                'Metric ID',
+                'Metric Name',
+                'Initiating User ID',
+                'Initiating User Name'
+            ];
+            
+            let csvContent = headers.join('\t') + '\n';
             
             // Sort by event time (most recent first)
             const sortedEvents = window.tcmEventsData.sort((a, b) => (b.event_time || '').localeCompare(a.event_time || ''));
             
             sortedEvents.forEach(event => {
-                csvContent += columns.map(col => event[col.key] || '').join('\t') + '\n';
+                const row = [
+                    event.event_time || '',
+                    event.event_type || '',
+                    event.subscription_operation || '',
+                    event.subscriber_user_id || '',
+                    event.subscriber_user_name || '',
+                    event.metric_id || '',
+                    event.metric_name || '',
+                    event.initiating_user_id || '',
+                    event.initiating_user_name || ''
+                ];
+                csvContent += row.join('\t') + '\n';
             });
             
             // Create and trigger download
@@ -2885,7 +2910,7 @@
             const link = document.createElement('a');
             const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
             link.href = URL.createObjectURL(blob);
-            link.download = `tcm_pulse_activity_log_events_${timestamp}.csv`;
+            link.download = `tcm_subscription_events_${timestamp}.csv`;
             link.style.display = 'none';
             document.body.appendChild(link);
             link.click();

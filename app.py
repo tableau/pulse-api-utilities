@@ -14,7 +14,6 @@ from urllib.parse import urlparse, quote
 from typing import List, Dict, Optional
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from activity_events import COLUMN_DEFS, normalize_events, parse_events
 
 # Tableau Hyper API
 try:
@@ -3933,28 +3932,80 @@ def tcm_activity_logs():
         results.append({'success': True, 'message': f'✅ Downloaded {downloaded_count}/{len(files_with_urls)} log file(s)'})
         
         # Step 6: Analyze the logs to extract subscription data
-        results.append({'success': True, 'message': '\n📊 Analyzing activity log events...'})
+        results.append({'success': True, 'message': '\n📊 Analyzing subscription changes...'})
         
-        # Parse the logs into rows (names are blank until the lookups below)
-        _, enriched_events = normalize_events({event_type: all_logs})
-        # Count every parsed log line (before the skip rule), as the route always has
-        parsed_events = parse_events(all_logs)
-        results.append({'success': True, 'message': f'  Found {len(parsed_events)} activity log events'})
-
-        if not parsed_events:
-            print(f"\nDEBUG: No activity log events parsed!")
+        # Parse all logs to extract subscription events
+        subscription_events = []
+        for log_entry in all_logs:
+            if not log_entry.strip() or log_entry.startswith('=') or log_entry.startswith('LOG FILE:'):
+                continue
+            
+            # Each log line should be JSON
+            try:
+                lines = log_entry.strip().split('\n')
+                for line in lines:
+                    if line.strip() and not line.startswith('=') and not line.startswith('LOG FILE:'):
+                        try:
+                            event = json.loads(line.strip())
+                            subscription_events.append(event)
+                        except json.JSONDecodeError:
+                            continue
+            except Exception:
+                continue
+        
+        results.append({'success': True, 'message': f'  Found {len(subscription_events)} subscription events'})
+        
+        # Debug: Show sample events
+        if subscription_events:
+            print(f"\nDEBUG: Sample subscription event structure:")
+            sample = subscription_events[0]
+            print(f"  Keys: {list(sample.keys())}")
+            print(f"  Full event: {json.dumps(sample, indent=2)[:500]}")
+        else:
+            print(f"\nDEBUG: No subscription events parsed!")
             print(f"DEBUG: Total log entries examined: {len(all_logs)}")
             if all_logs:
                 print(f"DEBUG: First log entry (first 500 chars):")
                 print(all_logs[0][:500])
-
-        # Unique user LUIDs and metric IDs to look up
+        
+        # Extract unique user LUIDs and metric IDs
         user_luids = set()
         metric_ids = set()
-        for row in enriched_events:
-            user_luids.add(row['initiating_user_id'])
-            user_luids.add(row['subscriber_user_id'])
-            metric_ids.add(row['metric_id'])
+        
+        # Store enriched events for CSV output
+        enriched_events = []
+        
+        for event in subscription_events:
+            # Extract fields from TCM activity log format
+            actor_luid = event.get('actorUserLuid')
+            metric_id = event.get('scopedMetricId')
+            operation = event.get('subscriptionOperation', '')
+            # Get event time - try common field names
+            event_time = (event.get('eventTime') or event.get('timestamp') or 
+                         event.get('createdAt') or event.get('time') or '')
+            # Get subscriber user ID (may be different from actor in admin scenarios)
+            subscriber_luid = event.get('subscriberUserLuid') or event.get('targetUserLuid') or actor_luid
+            
+            if not actor_luid or not metric_id:
+                continue
+            
+            user_luids.add(actor_luid)
+            if subscriber_luid:
+                user_luids.add(subscriber_luid)
+            metric_ids.add(metric_id)
+            
+            # Store event for CSV output
+            enriched_events.append({
+                'event_time': event_time,
+                'event_type': event_type,  # metric_subscription_change
+                'subscription_operation': operation,
+                'subscriber_user_id': subscriber_luid,
+                'subscriber_user_name': '',  # Will be filled after name lookup
+                'metric_id': metric_id,
+                'metric_name': '',  # Will be filled after name lookup
+                'initiating_user_id': actor_luid,
+                'initiating_user_name': ''  # Will be filled after name lookup
+            })
         
         results.append({'success': True, 'message': f'  Unique users: {len(user_luids)}'})
         results.append({'success': True, 'message': f'  Unique metrics: {len(metric_ids)}'})
@@ -4154,7 +4205,7 @@ def tcm_activity_logs():
                 metric_name_map = {}
         
         # Step 8: Enrich events with user names and metric names
-        results.append({'success': True, 'message': '\n📊 Enriching activity log events...'})
+        results.append({'success': True, 'message': '\n📊 Enriching subscription events...'})
         
         print(f"\nDEBUG: Enriching events...")
         print(f"DEBUG: User name map has {len(user_name_map)} entries")
@@ -4162,9 +4213,14 @@ def tcm_activity_logs():
         print(f"DEBUG: Total events to enrich: {len(enriched_events)}")
         
         # Enrich each event with user names and metric names
-        # Second pass: same rows, now with names filled from the lookups
-        _, enriched_events = normalize_events(
-            {event_type: all_logs}, user_names=user_name_map, metric_names=metric_name_map)
+        for event in enriched_events:
+            subscriber_id = event['subscriber_user_id']
+            initiator_id = event['initiating_user_id']
+            metric_id = event['metric_id']
+            
+            event['subscriber_user_name'] = user_name_map.get(subscriber_id, '')
+            event['initiating_user_name'] = user_name_map.get(initiator_id, '')
+            event['metric_name'] = metric_name_map.get(metric_id, '')
         
         results.append({'success': True, 'message': f'  ✅ Enriched {len(enriched_events)} events'})
         
@@ -4174,7 +4230,7 @@ def tcm_activity_logs():
         
         results.append({'success': True, 'message': '\n📄 Creating CSV export...'})
         
-        csv_filename = f"tcm_pulse_activity_log_events_{date_file_label}_{site_luid}_{timestamp}.csv"
+        csv_filename = f"tcm_subscription_events_{date_file_label}_{site_luid}_{timestamp}.csv"
         csv_path = os.path.join(os.path.dirname(__file__), csv_filename)
         
         print(f"DEBUG: Creating CSV at: {csv_path}")
@@ -4182,7 +4238,17 @@ def tcm_activity_logs():
         
         try:
             with open(csv_path, 'w', newline='', encoding='utf-8') as csvfile:
-                fieldnames = [c['label'] for c in COLUMN_DEFS]
+                fieldnames = [
+                    'Event Time',
+                    'Event Type',
+                    'Subscription Operation',
+                    'Subscriber User ID',
+                    'Subscriber User Name or email',
+                    'Metric ID',
+                    'Metric Name',
+                    'Initiating User ID',
+                    'Initiating User Name'
+                ]
                 writer = csv.DictWriter(csvfile, fieldnames=fieldnames, delimiter='\t')
                 writer.writeheader()
                 
@@ -4190,7 +4256,17 @@ def tcm_activity_logs():
                 sorted_events = sorted(enriched_events, key=lambda x: x.get('event_time', ''), reverse=True)
                 
                 for event in sorted_events:
-                    writer.writerow({c['label']: event.get(c['key'], '') for c in COLUMN_DEFS})
+                    writer.writerow({
+                        'Event Time': event['event_time'],
+                        'Event Type': event['event_type'],
+                        'Subscription Operation': event['subscription_operation'],
+                        'Subscriber User ID': event['subscriber_user_id'],
+                        'Subscriber User Name or email': event['subscriber_user_name'],
+                        'Metric ID': event['metric_id'],
+                        'Metric Name': event['metric_name'],
+                        'Initiating User ID': event['initiating_user_id'],
+                        'Initiating User Name': event['initiating_user_name']
+                    })
             
             results.append({'success': True, 'message': f'  ✅ CSV created: {csv_filename}'})
             results.append({'success': True, 'message': f'     ({len(enriched_events)} rows)'})
@@ -4209,22 +4285,29 @@ def tcm_activity_logs():
         if HYPER_AVAILABLE:
             results.append({'success': True, 'message': '\n💎 Creating Tableau Hyper extract...'})
             
-            hyper_filename = f"tcm_pulse_activity_log_events_{date_file_label}_{site_luid}_{timestamp}.hyper"
+            hyper_filename = f"tcm_subscription_events_{date_file_label}_{site_luid}_{timestamp}.hyper"
             hyper_path = os.path.join(os.path.dirname(__file__), hyper_filename)
             
             print(f"DEBUG: Creating hyper at: {hyper_path}")
             print(f"DEBUG: Events data count: {len(enriched_events)}")
             
             hyper_columns = [
-                (c.get('hyper_label', c['label']), SqlType.text(), c['key'])
-                for c in COLUMN_DEFS
+                ('Event Time', SqlType.text(), 'event_time'),
+                ('Event Type', SqlType.text(), 'event_type'),
+                ('Subscription Operation', SqlType.text(), 'subscription_operation'),
+                ('Subscriber User ID', SqlType.text(), 'subscriber_user_id'),
+                ('Subscriber User Name', SqlType.text(), 'subscriber_user_name'),
+                ('Metric ID', SqlType.text(), 'metric_id'),
+                ('Metric Name', SqlType.text(), 'metric_name'),
+                ('Initiating User ID', SqlType.text(), 'initiating_user_id'),
+                ('Initiating User Name', SqlType.text(), 'initiating_user_name')
             ]
             
             hyper_result = create_hyper_extract_from_data(
                 enriched_events,
                 hyper_columns,
                 hyper_path,
-                'Pulse_Activity_Log_Events'
+                'Subscription_Events'
             )
             
             print(f"DEBUG: Hyper result: {hyper_result}")
@@ -4252,8 +4335,8 @@ def tcm_activity_logs():
             # We already have auth from earlier steps
             # auth_token, site_id_returned are from Tableau auth
             
-            # Publish Pulse Activity Log Events datasource
-            ds_name = f"{datasource_prefix} - Pulse Activity Log Events"
+            # Publish Subscription Events datasource
+            ds_name = f"{datasource_prefix} - Subscription Events"
             results.append({'success': True, 'message': f'  📊 Publishing: {ds_name}'})
             
             publish_result = publish_hyper_file(
@@ -4282,12 +4365,12 @@ def tcm_activity_logs():
             results.append({'success': True, 'message': '   Run: pip install tableauhyperapi'})
         
         # Step 11: Save combined logs to text file (optional, for debugging)
-        output_filename = f"tcm_pulse_activity_log_{date_file_label}_{site_luid}_{timestamp}.txt"
+        output_filename = f"tcm_metric_subscription_logs_{date_file_label}_{site_luid}_{timestamp}.txt"
         output_path = os.path.join(os.path.dirname(__file__), output_filename)
         
         try:
             with open(output_path, 'w', encoding='utf-8') as f:
-                f.write(f"TABLEAU CLOUD MANAGER - PULSE ACTIVITY LOG\n")
+                f.write(f"TABLEAU CLOUD MANAGER - METRIC SUBSCRIPTION CHANGE LOGS\n")
                 f.write(f"Site LUID: {site_luid}\n")
                 f.write(f"Date Range: {date_label}\n")
                 f.write(f"Event type: {event_type}\n")
@@ -4298,7 +4381,7 @@ def tcm_activity_logs():
             
             results.append({'success': True, 'message': f'💾 Saved to file: {output_filename}'})
             results.append({'success': True, 'message': f'📁 Full path: {output_path}'})
-            print(f"\n✅ Pulse activity logs saved to: {output_path}\n")
+            print(f"\n✅ Metric subscription logs saved to: {output_path}\n")
         except Exception as e:
             results.append({'success': False, 'message': f'⚠️  Failed to save file: {str(e)}'})
             print(f"ERROR saving file: {str(e)}")
@@ -4324,9 +4407,9 @@ def tcm_activity_logs():
                 results.append({'success': True, 'message': f'     - {ds["name"]}'})
         results.append({'success': True, 'message': f'   • {len(user_luids)} unique users'})
         results.append({'success': True, 'message': f'   • {len(metric_ids)} unique metrics'})
-        results.append({'success': True, 'message': f'   • {len(enriched_events)} activity log events'})
+        results.append({'success': True, 'message': f'   • {len(enriched_events)} subscription events'})
         
-        summary = f"Downloaded {downloaded_count} logs, analyzed {len(parsed_events)} events"
+        summary = f"Downloaded {downloaded_count} logs, analyzed {len(subscription_events)} events"
         if failed_count > 0:
             summary += f", {failed_count} failed"
         
@@ -4340,10 +4423,9 @@ def tcm_activity_logs():
             'csv_file': csv_files[0] if csv_files else None,
             'hyper_file': hyper_files[0] if hyper_files else None,
             'published_datasources': published_datasources,
-            'events_analyzed': len(parsed_events),
+            'events_analyzed': len(subscription_events),
             'unique_users': len(user_luids),
             'unique_metrics': len(metric_ids),
-            'columns': COLUMN_DEFS,
             'events_data': enriched_events
         })
         
