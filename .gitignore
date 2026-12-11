@@ -7,3 +7,7 @@ __pycache__/
 
 # Claude Code project-local settings (tn autonomy grants)
 .claude/settings.local.json
+
+# Offline regression test caches and synthetic browser failure traces
+.pytest_cache/
+test-results/
