@@ -2,6 +2,9 @@ name: Offline regression tests
 
 on:
   push:
+    branches:
+      - main
+      - feature/pulse-usage-activity-log-events
   pull_request:
 
 permissions:

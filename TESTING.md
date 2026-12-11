@@ -20,6 +20,11 @@ or upgrading [test dependencies](requirements-test.txt).
 Installation requires package and browser-download network access; test execution
 needs no real service credentials or `.env`.
 
+Backend-only runs still require both Python dependency files, including the
+Playwright pytest plugin imported by the shared fixtures, but do not require the
+Chromium binary. Skip the browser-install command for backend-only setup; the CI
+backend job likewise does not install a browser.
+
 ## Run Tests
 
 ```sh
@@ -36,8 +41,13 @@ python -m pytest -m browser --headed -q
 
 Optionally add `--slowmo 200` to slow browser actions for inspection.
 [pytest.ini](pytest.ini) selects Chromium, rejects unknown markers, and retains
-traces on failure. CI runs backend and browser checks separately; both must pass
-before merge. Passing tests do not authorize merge or deployment.
+traces on failure. CI runs backend and browser checks separately for pull requests
+targeting any branch, and for pushes only to `main` and
+`feature/pulse-usage-activity-log-events`. This avoids duplicate push runs for
+working PR branches while validating post-merge pushes to those two branches.
+Policy is that both checks must pass before merge; the workflow does not enforce
+required checks or branch protection. Passing tests do not authorize merge or
+deployment.
 
 ## Inspect Failures
 
