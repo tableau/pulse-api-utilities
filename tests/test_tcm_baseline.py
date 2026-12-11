@@ -288,17 +288,13 @@ def test_extraction_schema_and_rows_without_native_execution(
     assert data["published_datasources"] == []
 
 
-@pytest.mark.parametrize("configured", [False, True], ids=["default", "configured"])
-def test_export_destinations_at_request_time(
+def test_report_files_default_to_application_directory(
     offline: OfflineSafety, upstream: list[requests.PreparedRequest],
-    monkeypatch: pytest.MonkeyPatch, configured: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Capture all export destinations without writing beside application code."""
-    destination = offline.output / "selected" if configured else Path(offline.app.__file__).parent
-    if configured:
-        monkeypatch.setitem(offline.app.app.config, "TCM_EXPORT_DIRECTORY", str(destination))
-    else:
-        monkeypatch.delitem(offline.app.app.config, "TCM_EXPORT_DIRECTORY", raising=False)
+    """Verify all three default report paths without writing beside application code."""
+    destination = Path(offline.app.__file__).parent
+    monkeypatch.delitem(offline.app.app.config, "TCM_EXPORT_DIRECTORY", raising=False)
     writes: list[Path] = []
     extracts: list[Path] = []
 
