@@ -41,10 +41,12 @@ python -m pytest -m browser --headed -q
 
 Optionally add `--slowmo 200` to slow browser actions for inspection.
 [pytest.ini](pytest.ini) selects Chromium, rejects unknown markers, and retains
-traces on failure. CI runs backend and browser checks separately for pull requests
-targeting any branch, and for pushes only to `main` and
-`feature/pulse-usage-activity-log-events`. This avoids duplicate push runs for
-working PR branches while validating post-merge pushes to those two branches.
+traces on failure. CI runs backend and browser checks separately. Forks run both
+jobs on every push and skip them on pull-request events to avoid duplicate test
+runs. Upstream runs both jobs for pull requests targeting any branch, and for pushes
+to `main` or `feature/pulse-usage-activity-log-events`. Other upstream push events
+skip the jobs. Fork push results provide validation independently of upstream
+Actions settings, but do not replace upstream PR checks or approval requirements.
 Policy is that both checks must pass before merge; the workflow does not enforce
 required checks or branch protection. Passing tests do not authorize merge or
 deployment.

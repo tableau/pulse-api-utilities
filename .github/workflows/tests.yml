@@ -2,9 +2,6 @@ name: Offline regression tests
 
 on:
   push:
-    branches:
-      - main
-      - feature/pulse-usage-activity-log-events
   pull_request:
 
 permissions:
@@ -12,6 +9,12 @@ permissions:
 
 jobs:
   backend:
+    # Forks validate every push; upstream validates PRs and post-merge pushes.
+    if: >-
+      (github.event_name == 'push' &&
+       (github.event.repository.fork || github.ref == 'refs/heads/main' ||
+        github.ref == 'refs/heads/feature/pulse-usage-activity-log-events')) ||
+      (github.event_name == 'pull_request' && !github.event.repository.fork)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +25,11 @@ jobs:
       - run: python -m pytest -m backend -q
 
   browser:
+    if: >-
+      (github.event_name == 'push' &&
+       (github.event.repository.fork || github.ref == 'refs/heads/main' ||
+        github.ref == 'refs/heads/feature/pulse-usage-activity-log-events')) ||
+      (github.event_name == 'pull_request' && !github.event.repository.fork)
     # Keep the runner within the pinned Playwright version's supported OS list.
     runs-on: ubuntu-24.04
     steps:
