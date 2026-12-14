@@ -1451,7 +1451,7 @@
                             <input type="checkbox" id="tcm_publish_datasources" name="publish_datasources" onchange="toggleTCMPublishOptions()">
                             <span style="font-weight: 600;">Publish Hyper extracts as datasources to Tableau Cloud</span>
                         </label>
-                        <small>💡 Automatically publish the generated Hyper files to your Tableau site</small>
+                        <small>Confirm replacement of the existing datasource before submitting.</small>
                     </div>
                     
                     <!-- Project selection (hidden by default) -->
@@ -1462,7 +1462,7 @@
                         </div>
                         <div class="form-row">
                             <input type="text" id="tcm_datasource_prefix" name="datasource_prefix" placeholder="Datasource Name Prefix (optional)" value="TCM Activity">
-                            <small>💡 Prefix for datasource names (e.g., "TCM Activity - User Subscriptions")</small>
+                            <small>The datasource name is this prefix plus " - Subscription Events".</small>
                         </div>
                     </div>
                 </div>
@@ -2959,6 +2959,31 @@
             
             const formData = new FormData(event.target);
             const data = Object.fromEntries(formData.entries());
+            data.publish_datasources = document.getElementById('tcm_publish_datasources').checked;
+            if (data.publish_datasources) {
+                data.tableau_server = data.tableau_server.replace(/\/+$/, '');
+                data.tableau_site_id = data.tableau_site_id.trim();
+                data.project_name = data.project_name.trim();
+                data.datasource_prefix = data.datasource_prefix.trim();
+                const dateRange = data.date_range_type === 'last_7_days'
+                    ? 'Last 7 Days (calculated by the server when submitted)'
+                    : `${data.start_date} to ${data.end_date}`;
+                const replacement = [
+                    'Replace the existing datasource contents? This does not append data.',
+                    `Server: ${data.tableau_server}`,
+                    `Site: ${data.tableau_site_id}`,
+                    `Project: ${data.project_name}`,
+                    `Datasource: ${data.datasource_prefix} - Subscription Events`,
+                    'Selected Activity Event types: metric_subscription_change',
+                    `Date range: ${dateRange}`,
+                    '',
+                    'Existing history is replaced with only the selected types and date range.',
+                    'Subscription-only reports may require Event Type filters.',
+                    'Continue with replacement?'
+                ].join('\n');
+                if (!confirm(replacement)) return;
+                data.acknowledge_replacement = true;
+            }
             
             // Clear previous results and show new progress
             clearPreviousResults();

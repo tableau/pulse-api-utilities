@@ -74,7 +74,8 @@ previous artifacts.
   or empty results cannot reach Hyper file creation or publication.
 - [Connected TCM browser tests](tests/test_tcm_browser.py): submit the real TCM form
   to the test-owned Flask server and check warnings, publication status, retained
-  Activity Events, literal text rendering, and downloaded report contents.
+  Activity Events, literal text rendering, and downloaded report contents. Replacement
+  confirmation/cancellation and extraction/publication failures use controlled doubles.
 - [Browser smoke](tests/test_browser_smoke.py): real page, utility forms and Back
   navigation, local API connection check, and blocked synthetic external fetch.
 - [Offline guards](tests/test_offline_guards.py): network/process/native/write
@@ -105,3 +106,18 @@ Chromium/Node internals or arbitrary foreign-library syscalls. This suite does n
 prove real-service integration, native Hyper correctness, publication, operational
 volume, or consumer compatibility. Production requirements include unpinned
 dependencies, so the environment is not fully transitively locked.
+
+## Replacement Opt-In
+
+Publishing callers of `POST /tcm-activity-logs` must now send
+`acknowledge_replacement: true` as a JSON boolean. Missing or other values return
+HTTP 400 before external calls. Nonpublishing requests need no acknowledgement.
+The browser asks for confirmation of the target and scope before sending this flag;
+cancellation sends no request and preserves previous results.
+
+This flag is explicit opt-in to replacement, not authentication or proof that a
+human saw the confirmation. It cannot override complete/nonempty retrieval checks.
+Retrieval and publication outcomes remain separate, and output failures retain
+recovered rows/downloads. Publication is not retried automatically; a timeout can
+leave the remote outcome unknown and must be verified before retrying. These web
+guards do not apply to the separate `tcm_activity_cli.py` utility.
