@@ -1619,6 +1619,9 @@ def tcm_get_activity_log_paths(tcm_uri, session_token, tenant_id, site_id, start
     all_file_paths = []
     page_token = None
     page_count = 0
+    response_data = None
+    warnings = []
+    hit_limit = False
     
     headers = {
         'x-tableau-session-token': session_token,
@@ -1631,17 +1634,9 @@ def tcm_get_activity_log_paths(tcm_uri, session_token, tenant_id, site_id, start
             
             # Safety limit to prevent timeouts
             if page_count > max_pages:
-                print(f"WARNING: Reached max pages limit ({max_pages}), stopping pagination")
-                print(f"WARNING: Collected {len(all_file_paths)} file paths so far")
-                # Mark as partial and return what we have
-                return {
-                    'success': True,
-                    'file_paths': all_file_paths,
-                    'raw_response': {'partial': True, 'message': f'Stopped at page limit ({max_pages})'},
-                    'page_count': page_count,
-                    'partial': True,
-                    'hit_limit': True
-                }
+                warnings.append(f'Stopped at page limit ({max_pages})')
+                hit_limit = True
+                break
             
             # Build URL with pagination token if available - URL encode the datetime strings
             encoded_start = quote(start_time, safe='')
@@ -1653,8 +1648,7 @@ def tcm_get_activity_log_paths(tcm_uri, session_token, tenant_id, site_id, start
                 url += f"&eventType={quote(event_type, safe='')}"
             
             if page_token:
-                # Don't encode pageToken - it's base64 and should be passed as-is
-                url += f"&pageToken={page_token}"
+                url += f"&pageToken={quote(page_token, safe='')}"
             
             print(f"DEBUG: Getting activity log paths (page {page_count})")
             print(f"DEBUG: URL: {url}")
@@ -1665,101 +1659,64 @@ def tcm_get_activity_log_paths(tcm_uri, session_token, tenant_id, site_id, start
             
             print(f"DEBUG: Get paths response status (page {page_count}): {response.status_code}")
             
-            # Check for empty response or 403 on pagination (can signal end of results)
-            if not response.text or response.text.strip() == '':
-                print(f"DEBUG: Empty response on page {page_count}, ending pagination")
-                break
-            
-            # If 403 on a page > 1, treat as end of pagination (some APIs do this)
-            if response.status_code == 403 and page_count > 1:
-                print(f"DEBUG: Got 403 on page {page_count}, treating as end of pagination")
-                print(f"DEBUG: Collected {len(all_file_paths)} file paths from previous pages")
-                break
-            
-            # Other non-200 errors on first page should fail
             if response.status_code != 200:
-                return {
-                    'success': False,
-                    'error': f"Failed to get file paths. Status: {response.status_code}",
-                    'response': response.text
-                }
+                warnings.append(f'Failed to get file paths on page {page_count}. Status: {response.status_code}')
+                break
+
+            if not response.text.strip():
+                warnings.append(f'Empty response on page {page_count}')
+                break
             
             response_data = response.json()
             
-            print(f"DEBUG: Response keys on page {page_count}: {response_data.keys()}")
-            
-            # The response should contain file paths
-            file_paths = response_data.get('filePaths', []) or response_data.get('files', []) or response_data.get('paths', [])
+            if not isinstance(response_data, dict):
+                warnings.append(f'Invalid response object on page {page_count}')
+                break
+
+            path_key = next((key for key in ('filePaths', 'files', 'paths') if key in response_data), None)
+            if path_key is None or not isinstance(response_data[path_key], list):
+                warnings.append(f'Missing or invalid file path collection on page {page_count}')
+                break
+            file_paths = response_data[path_key]
             
             print(f"DEBUG: Raw file paths on page {page_count}: {len(file_paths)}")
             
-            # Filter by event type if specified (client-side filtering)
-            if event_type and file_paths:
-                filtered_paths = []
-                for fp in file_paths:
-                    # Extract path string
-                    if isinstance(fp, dict):
-                        path = fp.get('path', '')
-                    else:
-                        path = fp
-                    
-                    # Check if path contains the event type
-                    if f'/eventType={event_type}/' in path:
-                        filtered_paths.append(fp)
-                
-                print(f"DEBUG: After filtering for '{event_type}': {len(filtered_paths)} file paths")
-                if page_count == 1 and filtered_paths:
-                    print(f"DEBUG: First filtered path: {filtered_paths[0]}")
-                file_paths = filtered_paths
-            else:
-                print(f"DEBUG: No filtering applied")
-                if file_paths and page_count == 1:
-                    print(f"DEBUG: First file path: {file_paths[0]}")
-            
-            print(f"DEBUG: Total collected so far: {len(all_file_paths) + len(file_paths)}")
-            
-            all_file_paths.extend(file_paths)
+            for fp in file_paths:
+                path = (fp.get('path') or fp.get('file') or fp.get('filePath')) if isinstance(fp, dict) else fp
+                if not isinstance(path, str) or not path.strip():
+                    warnings.append(f'Invalid file path entry on page {page_count}')
+                    continue
+                if not event_type or f'/eventType={event_type}/' in path:
+                    if path not in all_file_paths:
+                        all_file_paths.append(path)
             
             # Check for pagination token
             page_token = response_data.get('pageToken')
+            if page_token is not None and (not isinstance(page_token, str) or not page_token.strip()):
+                warnings.append(f'Invalid page token on page {page_count}')
+                break
             if not page_token:
                 print(f"DEBUG: No more pages, total file paths: {len(all_file_paths)}")
                 break
             
             print(f"DEBUG: More pages available, continuing...")
         
-        return {
-            'success': True,
-            'file_paths': all_file_paths,
-            'raw_response': response_data,  # Last page response
-            'page_count': page_count
-        }
     except requests.exceptions.Timeout:
-        print(f"ERROR: Request timed out after page {page_count}")
-        if all_file_paths:
-            # Return partial results
-            return {
-                'success': True,
-                'file_paths': all_file_paths,
-                'raw_response': {'partial': True, 'message': f'Timeout after page {page_count}'},
-                'page_count': page_count,
-                'partial': True
-            }
-        else:
-            return {'success': False, 'error': f"Request timed out on page {page_count}"}
+        warnings.append(f'Request timed out on page {page_count}')
     except Exception as e:
-        tb = traceback.format_exc()
-        print(f"DEBUG: Exception getting paths: {tb}")
-        if all_file_paths:
-            # Return partial results if we got some data
-            return {
-                'success': True,
-                'file_paths': all_file_paths,
-                'raw_response': {'partial': True, 'error': str(e)},
-                'page_count': page_count,
-                'partial': True
-            }
-        return {'success': False, 'error': f"Error getting activity log paths: {str(e)}"}
+        warnings.append(f'Error getting activity log paths on page {page_count}: {str(e)}')
+
+    return {
+        'success': not warnings or bool(all_file_paths),
+        'complete': not warnings,
+        'warnings': warnings,
+        'error': '; '.join(warnings),
+        'file_paths': all_file_paths,
+        'raw_response': response_data,
+        'page_count': page_count,
+        'partial': bool(warnings),
+        'hit_limit': hit_limit
+    }
 
 def tcm_get_download_urls(tcm_uri, session_token, tenant_id, site_id, file_paths):
     """Get download URLs for activity log files - Step 2: POST request."""
@@ -3723,6 +3680,8 @@ def tcm_activity_logs():
     try:
         data = request.json
         results = []
+        publish_datasources = data.get('publish_datasources') == 'on' or data.get('publish_datasources') == True
+        publication_status = 'blocked' if publish_datasources else 'not_requested'
         
         # Extract form data
         tcm_uri = data.get('tcm_uri', '').rstrip('/')
@@ -3831,6 +3790,8 @@ def tcm_activity_logs():
         
         # Step 3: Fetch file paths from all date ranges
         all_file_paths = []
+        retrieval_ranges = []
+        path_ranges = {}
         
         for i, date_range in enumerate(date_ranges, 1):
             results.append({'success': True, 'message': f'📂 Range {i}/{len(date_ranges)}: {date_range["label"]}'})
@@ -3841,13 +3802,26 @@ def tcm_activity_logs():
                 event_type=event_type
             )
             
-            if not paths_result['success']:
-                results.append({'success': False, 'message': f'  ❌ Failed: {paths_result["error"]}'})
-                continue
-            
+            range_state = {
+                'event_type': event_type,
+                'start': date_range['start'],
+                'end': date_range['end'],
+                'complete': paths_result['complete'],
+                'warnings': paths_result['warnings']
+            }
+            retrieval_ranges.append(range_state)
+            if not range_state['complete']:
+                results.append({'success': False, 'message':
+                    f'⚠️ Incomplete retrieval for {event_type} ({date_range["start"]} to {date_range["end"]}): '
+                    + '; '.join(range_state['warnings'])})
+
             range_file_paths = paths_result['file_paths']
-            all_file_paths.extend(range_file_paths)
+            for path in range_file_paths:
+                path_ranges.setdefault(path, []).append(range_state)
             results.append({'success': True, 'message': f'  ✅ Found {len(range_file_paths)} file(s) for this range'})
+
+        all_file_paths = list(path_ranges)
+        retrieval_complete = bool(retrieval_ranges) and all(state['complete'] for state in retrieval_ranges)
         
         print(f"\nDEBUG: Total file paths collected across all ranges: {len(all_file_paths)}")
         if all_file_paths:
@@ -3859,17 +3833,27 @@ def tcm_activity_logs():
                     print(f"  - {fp}")
         
         if not all_file_paths:
-            results.append({'success': True, 'message': f'⚠️  No logs found with eventType={event_type} for {date_label}'})
-            results.append({'success': True, 'message': 'ℹ️  This might mean:'})
-            results.append({'success': True, 'message': '  • No metric subscription changes occurred in this period'})
-            results.append({'success': True, 'message': '  • The site LUID is incorrect'})
-            results.append({'success': True, 'message': '  • The eventType filter needs adjustment'})
+            if retrieval_complete:
+                summary = f'No {event_type} logs found for {date_label}'
+                results.append({'success': True, 'message': summary})
+            else:
+                summary = 'Incomplete retrieval; recovered 0 files'
+            if publish_datasources:
+                results.append({'success': False, 'message': 'Publication blocked: retrieval must be complete and contain rows'})
             
             return jsonify({
                 'success': True,
                 'results': results,
-                'summary': f'No {event_type} logs found for {date_label}',
-                'file_count': 0
+                'summary': summary,
+                'file_count': 0,
+                'events_data': [],
+                'events_analyzed': 0,
+                'hyper_file': None,
+                'published_datasources': [],
+                'retrieval_complete': retrieval_complete,
+                'retrieval_status': 'complete' if retrieval_complete else 'incomplete',
+                'retrieval_ranges': retrieval_ranges,
+                'publication_status': publication_status
             })
         
         results.append({'success': True, 'message': f'\n✅ Total files to download: {len(all_file_paths)}'})
@@ -4290,7 +4274,7 @@ def tcm_activity_logs():
         hyper_path = None
         hyper_result = None
         
-        if HYPER_AVAILABLE:
+        if HYPER_AVAILABLE and retrieval_complete and enriched_events:
             results.append({'success': True, 'message': '\n💎 Creating Tableau Hyper extract...'})
             
             hyper_filename = f"tcm_subscription_events_{date_file_label}_{site_luid}_{timestamp}.hyper"
@@ -4331,10 +4315,12 @@ def tcm_activity_logs():
                     print(f"ERROR creating hyper: {hyper_result['traceback']}")
         
         # Step 10: Publish datasources if requested
-        publish_datasources = data.get('publish_datasources') == 'on' or data.get('publish_datasources') == True
         published_datasources = []
         
-        if publish_datasources and hyper_files and hyper_result and hyper_result.get('success'):
+        if publish_datasources and (not retrieval_complete or not enriched_events):
+            results.append({'success': False, 'message': 'Publication blocked: retrieval must be complete and contain rows'})
+        elif publish_datasources and hyper_files and hyper_result and hyper_result.get('success'):
+            publication_status = 'failed'
             results.append({'success': True, 'message': '\n📤 Publishing datasource to Tableau Cloud...'})
             
             project_name = data.get('project_name', 'Default').strip()
@@ -4358,6 +4344,7 @@ def tcm_activity_logs():
             )
             
             if publish_result['success']:
+                publication_status = 'succeeded'
                 published_datasources.append({
                     'name': ds_name,
                     'id': publish_result['datasource_id'],
@@ -4371,6 +4358,8 @@ def tcm_activity_logs():
         elif publish_datasources and not HYPER_AVAILABLE:
             results.append({'success': False, 'message': '\n⚠️  Cannot publish: tableauhyperapi not installed'})
             results.append({'success': True, 'message': '   Run: pip install tableauhyperapi'})
+        elif publish_datasources and hyper_result and not hyper_result.get('success'):
+            publication_status = 'failed'
         
         # Step 11: Save combined logs to text file (optional, for debugging)
         output_filename = f"tcm_metric_subscription_logs_{date_file_label}_{site_luid}_{timestamp}.txt"
@@ -4420,6 +4409,8 @@ def tcm_activity_logs():
         summary = f"Downloaded {downloaded_count} logs, analyzed {len(subscription_events)} events"
         if failed_count > 0:
             summary += f", {failed_count} failed"
+        if not retrieval_complete:
+            summary = f'Incomplete retrieval: {summary}'
         
         return jsonify({
             'success': True,
@@ -4434,7 +4425,11 @@ def tcm_activity_logs():
             'events_analyzed': len(subscription_events),
             'unique_users': len(user_luids),
             'unique_metrics': len(metric_ids),
-            'events_data': enriched_events
+            'events_data': enriched_events,
+            'retrieval_complete': retrieval_complete,
+            'retrieval_status': 'complete' if retrieval_complete else 'incomplete',
+            'retrieval_ranges': retrieval_ranges,
+            'publication_status': publication_status
         })
         
     except Exception as e:
