@@ -1481,8 +1481,9 @@ def create_hyper_extract_from_data(data_rows, column_definitions, output_path, t
     
     Args:
         data_rows: List of dictionaries with data
-        column_definitions: List of tuples (column_name, SqlType, dict_key)
-                           where dict_key is the actual key in the data dictionary
+        column_definitions: List of tuples (column_name, 'text', dict_key).
+                           Only the logical 'text' descriptor is supported;
+                           dict_key is the actual key in the data dictionary.
         output_path: Path to save .hyper file
         table_name: Name of the table in the extract
     
@@ -1496,6 +1497,12 @@ def create_hyper_extract_from_data(data_rows, column_definitions, output_path, t
         }
     
     try:
+        native_columns = []
+        for column_name, descriptor, dict_key in column_definitions:
+            if descriptor != 'text':
+                raise ValueError(f'Unsupported Hyper type descriptor: {descriptor}')
+            native_columns.append((column_name, SqlType.text(), dict_key))
+
         print(f"DEBUG: Creating Hyper extract with {len(data_rows)} rows")
         if data_rows:
             print(f"DEBUG: First row keys: {list(data_rows[0].keys())}")
@@ -1513,7 +1520,7 @@ def create_hyper_extract_from_data(data_rows, column_definitions, output_path, t
                 connection.catalog.create_schema('Extract')
                 
                 # Step 4: Create the table definition
-                columns = [TableDefinition.Column(col_name, sql_type) for col_name, sql_type, _ in column_definitions]
+                columns = [TableDefinition.Column(col_name, sql_type) for col_name, sql_type, _ in native_columns]
                 schema = TableDefinition(
                     table_name=TableName('Extract', table_name),
                     columns=columns
@@ -4231,7 +4238,8 @@ def tcm_activity_logs():
         results.append({'success': True, 'message': '\n📄 Creating CSV export...'})
         
         csv_filename = f"tcm_subscription_events_{date_file_label}_{site_luid}_{timestamp}.csv"
-        csv_path = os.path.join(os.path.dirname(__file__), csv_filename)
+        export_directory = app.config.get('TCM_EXPORT_DIRECTORY', os.path.dirname(__file__))
+        csv_path = os.path.join(export_directory, csv_filename)
         
         print(f"DEBUG: Creating CSV at: {csv_path}")
         print(f"DEBUG: Events to write: {len(enriched_events)}")
@@ -4286,21 +4294,21 @@ def tcm_activity_logs():
             results.append({'success': True, 'message': '\n💎 Creating Tableau Hyper extract...'})
             
             hyper_filename = f"tcm_subscription_events_{date_file_label}_{site_luid}_{timestamp}.hyper"
-            hyper_path = os.path.join(os.path.dirname(__file__), hyper_filename)
+            hyper_path = os.path.join(export_directory, hyper_filename)
             
             print(f"DEBUG: Creating hyper at: {hyper_path}")
             print(f"DEBUG: Events data count: {len(enriched_events)}")
             
             hyper_columns = [
-                ('Event Time', SqlType.text(), 'event_time'),
-                ('Event Type', SqlType.text(), 'event_type'),
-                ('Subscription Operation', SqlType.text(), 'subscription_operation'),
-                ('Subscriber User ID', SqlType.text(), 'subscriber_user_id'),
-                ('Subscriber User Name', SqlType.text(), 'subscriber_user_name'),
-                ('Metric ID', SqlType.text(), 'metric_id'),
-                ('Metric Name', SqlType.text(), 'metric_name'),
-                ('Initiating User ID', SqlType.text(), 'initiating_user_id'),
-                ('Initiating User Name', SqlType.text(), 'initiating_user_name')
+                ('Event Time', 'text', 'event_time'),
+                ('Event Type', 'text', 'event_type'),
+                ('Subscription Operation', 'text', 'subscription_operation'),
+                ('Subscriber User ID', 'text', 'subscriber_user_id'),
+                ('Subscriber User Name', 'text', 'subscriber_user_name'),
+                ('Metric ID', 'text', 'metric_id'),
+                ('Metric Name', 'text', 'metric_name'),
+                ('Initiating User ID', 'text', 'initiating_user_id'),
+                ('Initiating User Name', 'text', 'initiating_user_name')
             ]
             
             hyper_result = create_hyper_extract_from_data(
@@ -4366,7 +4374,7 @@ def tcm_activity_logs():
         
         # Step 11: Save combined logs to text file (optional, for debugging)
         output_filename = f"tcm_metric_subscription_logs_{date_file_label}_{site_luid}_{timestamp}.txt"
-        output_path = os.path.join(os.path.dirname(__file__), output_filename)
+        output_path = os.path.join(export_directory, output_filename)
         
         try:
             with open(output_path, 'w', encoding='utf-8') as f:
