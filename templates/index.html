@@ -472,6 +472,18 @@
         .result-item.error {
             border-left-color: #dc3545;
         }
+
+        .tcm-status {
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+
+        .tcm-warning {
+            color: #664d03;
+            background: #fff3cd;
+            border-left-color: #997404;
+            font-weight: 600;
+        }
         
         /* Loading Animation */
         .loading {
@@ -2027,6 +2039,7 @@
 
         // Clear previous results function
         function clearPreviousResults() {
+            window.tcmEventsData = [];
             const resultsSection = document.getElementById('results');
             const progressDiv = document.getElementById('progress');
             const resultsDiv = document.getElementById('copyResults');
@@ -2290,7 +2303,17 @@
             const progressDiv = document.getElementById('progress');
             const resultsDiv = document.getElementById('copyResults');
             
-            progressDiv.innerHTML = completionMessage;
+            const incomplete = result.retrieval_complete === false;
+            progressDiv.textContent = incomplete
+                ? '⚠️ Incomplete retrieval — recovered events only.' : completionMessage;
+            window.tcmEventsData = result.events_data || [];
+
+            // Progress messages can repeat untrusted upstream warning text.
+            const escapeText = value => {
+                const text = document.createElement('span');
+                text.textContent = value;
+                return text.innerHTML;
+            };
             
             let resultsHTML = '';
             
@@ -2301,7 +2324,7 @@
                     const statusIcon = item.success ? '✅' : '❌';
                     resultsHTML += `
                         <div class="result-item ${statusClass}">
-                            ${statusIcon} ${item.message}
+                            ${statusIcon} ${escapeText(item.message)}
                         </div>
                     `;
                 });
@@ -2312,7 +2335,7 @@
                 resultsHTML += `
                     <div class="result-item">
                         <strong>📊 Summary:</strong><br>
-                        ${result.summary}
+                        ${escapeText(result.summary)}
                     </div>
                 `;
             }
@@ -2378,9 +2401,6 @@
                 
                 eventsTableHTML += '</div>';
                 
-                // Store events data globally for CSV download
-                window.tcmEventsData = result.events_data;
-                
                 resultsHTML += eventsTableHTML;
                 console.log('Events table HTML added, length:', eventsTableHTML.length);
             } else {
@@ -2391,6 +2411,23 @@
             console.log('HTML contains events table?', resultsHTML.includes('📊 Subscription Events'));
             
             resultsDiv.innerHTML = resultsHTML;
+            const publication = document.createElement('div');
+            publication.id = 'tcmPublicationStatus';
+            publication.className = 'result-item tcm-status';
+            publication.textContent = 'Publication: ' + result.publication_status
+                + (result.publication_message ? '\n' + result.publication_message : '');
+            resultsDiv.prepend(publication);
+
+            if (incomplete) {
+                const warning = document.createElement('div');
+                warning.className = 'result-item tcm-status tcm-warning';
+                warning.setAttribute('role', 'alert');
+                const ranges = (result.retrieval_ranges || []).filter(range => !range.complete);
+                warning.textContent = '⚠️ Incomplete retrieval — recovered events only; missing events may exist.\n'
+                    + ranges.map(range => range.event_type + ' (' + range.start + ' to ' + range.end + '): '
+                        + (range.warnings || []).join('; ')).join('\n');
+                resultsDiv.prepend(warning);
+            }
             document.getElementById('results').style.display = 'block';
             
             console.log('Results div after update:', resultsDiv.innerHTML.substring(0, 500));
