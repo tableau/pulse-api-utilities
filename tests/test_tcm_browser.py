@@ -11,9 +11,9 @@ import requests
 from playwright.sync_api import Page, expect
 
 from conftest import OfflineSafety
-from test_tcm_completeness import (
+from tcm_test_support import (
     ActivityUpstream, EVENT_TYPE, OTHER_PATH, PATH, PAYLOAD, TOKEN,
-    activity_upstream, response,
+    http_response,
 )
 
 
@@ -52,11 +52,11 @@ def test_partial_retrieval_warns_and_downloads_recovered_rows(
     """Real partial responses retain the nine-column table and browser download."""
     page, _ = offline_page
     if failure == "pagination":
-        activity_upstream.pages = [response({"filePaths": [PATH], "pageToken": TOKEN}),
-                                   response({}, status=503)]
+        activity_upstream.pages = [http_response({"filePaths": [PATH], "pageToken": TOKEN}),
+                                   http_response({}, status=503)]
     else:
-        activity_upstream.pages = [response({"filePaths": [PATH, OTHER_PATH]})]
-        activity_upstream.download_responses["/1"] = response("unavailable", status=503, raw=True)
+        activity_upstream.pages = [http_response({"filePaths": [PATH, OTHER_PATH]})]
+        activity_upstream.download_responses["/1"] = http_response("unavailable", status=503, raw=True)
     open_form(page, live_server)
     page.locator("#tcm_publish_datasources").check()
     page.locator("#tcm_project_name").fill("Synthetic project")
@@ -96,11 +96,11 @@ def test_empty_retrieval_is_distinct_and_clears_previous_download(
 ) -> None:
     """Clear recovered data immediately on resubmit, including while fetch is pending."""
     page, _ = offline_page
-    activity_upstream.pages = [response({"filePaths": [PATH]})]
+    activity_upstream.pages = [http_response({"filePaths": [PATH]})]
     open_form(page, live_server)
     submit(page, live_server)
     assert len(page.evaluate("window.tcmEventsData")) == 1
-    activity_upstream.pages = [response({"filePaths": []}) if complete else response({}, status=503)]
+    activity_upstream.pages = [http_response({"filePaths": []}) if complete else http_response({}, status=503)]
     dispatch = offline.dispatch
     assert dispatch is not None
     entered, release = threading.Event(), threading.Event()
@@ -147,8 +147,8 @@ def test_sparse_upstream_row_renders_literal_text_and_preserves_download(
     """Sparse log values stay inert in the real table without sanitizing the export."""
     page, _ = offline_page
     marker = '<img src=data:, onerror=window.rowExecuted=true>'
-    activity_upstream.pages = [response({"filePaths": [PATH]})]
-    activity_upstream.download_responses["/0"] = response(json.dumps({
+    activity_upstream.pages = [http_response({"filePaths": [PATH]})]
+    activity_upstream.download_responses["/0"] = http_response(json.dumps({
         "eventType": EVENT_TYPE, "subscriptionOperation": marker,
     }), raw=True)
     open_form(page, live_server)

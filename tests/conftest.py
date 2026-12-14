@@ -25,6 +25,8 @@ from pytest_playwright.pytest_playwright import ArtifactsRecorder
 from requests import PreparedRequest, Response
 from werkzeug.serving import BaseWSGIServer, make_server
 
+from tcm_test_support import ActivityUpstream, install_activity_upstream
+
 
 @dataclass
 class OfflineSafety:
@@ -48,6 +50,12 @@ class OfflineSafety:
 
 SocketAddress = str | bytes | tuple[str, int] | tuple[str, int, int, int]
 ConnectionResult = TypeVar("ConnectionResult", int, None)
+
+
+@pytest.fixture
+def activity_upstream(offline: OfflineSafety) -> ActivityUpstream:
+    """Provide synthetic TCM and Tableau responses for backend and browser tests."""
+    return install_activity_upstream(offline)
 
 
 @pytest.fixture(scope="session", autouse=True)

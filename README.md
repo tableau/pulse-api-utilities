@@ -63,6 +63,8 @@ Download and view activity logs from Tableau Cloud Manager for your site
 - **🔍 Combined log view**: View combined logs in the browser
 - **📥 CSV export**: Export subscription/activity events to CSV for analysis
 - **📊 Enriched events**: Optional Tableau authentication to resolve user and metric names in the export
+- **Incomplete results**: A warning identifies affected event types and date ranges where data may be missing. Recovered Activity Events remain available to view and download.
+- **Publication status**: The results show whether publication was requested, blocked, succeeded, or failed. Incomplete or empty results cannot replace the shared datasource. A publication failure can leave the remote outcome unknown; verify the datasource before retrying.
 
 ### 9. 🔍 Zero Follower Metrics
 Find metrics within a definition that have no followers

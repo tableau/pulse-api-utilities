@@ -1648,6 +1648,7 @@ def tcm_get_activity_log_paths(tcm_uri, session_token, tenant_id, site_id, start
                 url += f"&eventType={quote(event_type, safe='')}"
             
             if page_token:
+                # Encode the opaque token so '+' and '&' remain part of its value.
                 url += f"&pageToken={quote(page_token, safe='')}"
             
             print(f"DEBUG: Getting activity log paths (page {page_count})")
@@ -1694,7 +1695,9 @@ def tcm_get_activity_log_paths(tcm_uri, session_token, tenant_id, site_id, start
             
             # Check for pagination token
             page_token = response_data.get('pageToken')
-            if page_token is not None and (not isinstance(page_token, str) or not page_token.strip()):
+            # Match the first-party Platform Data Loader: missing/null/empty ends pagination.
+            if page_token is not None and (not isinstance(page_token, str)
+                                           or (page_token != '' and not page_token.strip())):
                 warnings.append(f'Invalid page token on page {page_count}')
                 break
             if not page_token:
