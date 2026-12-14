@@ -779,10 +779,11 @@ def test_attempted_stage_failure_retains_complete_rows_and_exports_without_retry
     assert len(exported_rows(offline, data)) == 2
     assert '"scopedMetricId": "metric"' in (offline.output / data["output_file"]).read_text()
     assert stage in data["publication_message"].lower()
-    if stage == "publication" and isinstance(failure, requests.exceptions.Timeout):
-        messages = data["publication_message"] + " ".join(item["message"] for item in data["results"])
-        assert "unknown" in messages.lower() or "uncertain" in messages.lower()
-        assert "unchanged" not in messages.lower()
+    if stage == "publication":
+        assert "Remote outcome is unknown; verify before retrying." in data["publication_message"]
+        assert "unchanged" not in data["publication_message"].lower()
+    else:
+        assert "Remote outcome is unknown" not in data["publication_message"]
 
 
 def test_native_unavailable_is_blocked_with_reason(

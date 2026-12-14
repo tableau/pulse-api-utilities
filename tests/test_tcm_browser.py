@@ -168,10 +168,14 @@ def test_accept_replacement_confirms_submitted_target_and_date_scope(
     assert payload["datasource_prefix"] == "Synthetic prefix"
     assert pending.value.status == 200
     assert pending.value.json()["retrieval_complete"] is True
+    expect(page.locator("#progress")).to_have_text(
+        "Activity logs analyzed; datasource publication was blocked.")
     assert all(query["eventType"] == [EVENT_TYPE] for query in activity_upstream.queries)
 
 
-@pytest.mark.parametrize("outcome", ["success", "extraction_failure", "publication_failure", "timeout"])
+@pytest.mark.parametrize("outcome", [
+    "success", "extraction_failure", "publication_failure", "publication_exception", "timeout",
+])
 def test_acknowledged_publication_retains_retrieval_and_download(
     offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
     activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch, outcome: str,
@@ -194,6 +198,8 @@ def test_acknowledged_publication_retains_retrieval_and_download(
         published.append(args)
         if outcome == "timeout":
             raise requests.Timeout("synthetic publication timeout")
+        if outcome == "publication_exception":
+            raise RuntimeError("synthetic publication exception")
         if outcome == "publication_failure":
             return {"success": False, "error": "synthetic publication failure"}
         return {"success": True, "datasource_id": "synthetic-datasource"}
@@ -209,17 +215,21 @@ def test_acknowledged_publication_retains_retrieval_and_download(
     data = submit(page, live_server)
     assert data["retrieval_complete"] is True
     assert data["publication_status"] == ("succeeded" if outcome == "success" else "failed")
-    expect(page.locator("#progress")).to_contain_text("Activity logs analyzed successfully")
-    expect(page.get_by_role("alert")).to_have_count(0)
+    expect(page.locator("#progress")).to_have_text(
+        "Activity logs analyzed and datasource published successfully." if outcome == "success"
+        else "Activity logs analyzed; datasource publication failed.")
+    expect(page.get_by_role("alert")).to_have_count(0 if outcome == "success" else 1)
+    if outcome != "success":
+        expect(page.get_by_role("alert")).to_have_attribute("id", "tcmPublicationStatus")
+        expect(page.get_by_role("alert")).to_have_class(re.compile(r"\btcm-warning\b"))
     expect(page.locator("#tcmPublicationStatus")).to_contain_text(data["publication_status"])
     expect(page.locator("#tcmPublicationStatus")).to_contain_text(data["publication_message"])
-    if outcome == "timeout":
+    if outcome in {"publication_failure", "publication_exception", "timeout"}:
         expect(page.locator("#tcmPublicationStatus")).to_contain_text("Remote outcome is unknown")
         expect(page.locator("#tcmPublicationStatus")).to_contain_text("verify before retrying")
-    elif outcome != "success":
-        expect(page.locator("#tcmPublicationStatus")).to_contain_text(
-            "synthetic extraction failure" if outcome == "extraction_failure"
-            else "synthetic publication failure")
+    elif outcome == "extraction_failure":
+        expect(page.locator("#tcmPublicationStatus")).to_contain_text("synthetic extraction failure")
+        expect(page.locator("#tcmPublicationStatus")).not_to_contain_text("Remote outcome is unknown")
     expect(page.locator("#eventsTable tbody tr")).to_have_count(1)
     expected = ["2026-01-01T01:00:00Z", EVENT_TYPE, "subscribe", "actor", "", "metric",
                 "Synthetic metric", "actor", ""]
@@ -269,7 +279,8 @@ def test_rejected_acknowledgement_clears_stale_results_and_shows_real_400(
     data = pending.value.json()
     assert data["success"] is False
     expect(page.locator("#copyResults")).to_contain_text(data["error"])
-    expect(page.locator("#progress")).to_contain_text("retrieval failed")
+    expect(page.locator("#progress")).to_contain_text("TCM request validation failed")
+    expect(page.locator("#progress")).not_to_contain_text("retrieval failed")
     expect(page.locator("#progress")).not_to_contain_text("successfully")
     expect(page.locator("#eventsTable")).to_have_count(0)
     expect(page.locator("#tcmPublicationStatus")).to_have_count(0)
