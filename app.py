@@ -3685,6 +3685,11 @@ def tcm_activity_logs():
         data = request.json
         results = []
         publish_datasources = data.get('publish_datasources') == 'on' or data.get('publish_datasources') == True
+        if publish_datasources and data.get('acknowledge_replacement') is not True:
+            return jsonify({
+                'success': False,
+                'error': 'Publishing requires acknowledge_replacement to be boolean true to explicitly opt into replacing the datasource'
+            }), 400
         publication_status = 'blocked' if publish_datasources else 'not_requested'
         publication_message = None
         
