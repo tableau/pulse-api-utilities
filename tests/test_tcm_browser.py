@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path
 import threading
 from typing import Any
@@ -137,6 +138,37 @@ def test_empty_retrieval_is_distinct_and_clears_previous_download(
     page.on("dialog", lambda dialog: (dialogs.append(dialog.message), dialog.dismiss()))
     page.evaluate("downloadEventsCSV()")
     assert dialogs == ["No events data available to download"]
+
+
+def test_sparse_upstream_row_renders_literal_text_and_preserves_download(
+    offline_page: tuple[Page, list[str]], live_server: str,
+    activity_upstream: ActivityUpstream,
+) -> None:
+    """Sparse log values stay inert in the real table without sanitizing the export."""
+    page, _ = offline_page
+    marker = '<img src=data:, onerror=window.rowExecuted=true>'
+    activity_upstream.pages = [response({"filePaths": [PATH]})]
+    activity_upstream.download_responses["/0"] = response(json.dumps({
+        "eventType": EVENT_TYPE, "subscriptionOperation": marker,
+    }), raw=True)
+    open_form(page, live_server)
+    data = submit(page, live_server)
+    expected = ["", EVENT_TYPE, marker, "", "", "", "", "", ""]
+    assert data["retrieval_complete"] is True
+    assert data["events_data"][0]["subscription_operation"] == marker
+    expect(page.locator("#eventsTable tbody tr")).to_have_count(1)
+    assert page.locator("#eventsTable tbody tr td").all_text_contents() == expected
+    expect(page.locator("#copyResults img")).to_have_count(0)
+    assert page.evaluate("typeof window.rowExecuted") == "undefined"
+    assert page.evaluate("window.tcmEventsData[0].subscription_operation") == marker
+    with page.expect_download() as pending:
+        page.get_by_role("button", name="📥 Download CSV", exact=True).click()
+    download = pending.value
+    assert download.failure() is None
+    with Path(download.path()).open(newline="") as exported:
+        rows = list(csv.reader(exported, delimiter="\t"))
+    assert len(rows) == 2
+    assert rows[1] == expected
 
 
 def test_upstream_warning_is_literal_text(
