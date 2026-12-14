@@ -27,6 +27,7 @@ PAYLOAD = {
 
 
 def response(body: Any, status: int = 200, *, raw: bool = False) -> requests.Response:
+    """Build synthetic HTTP responses consumed by the real requests helpers."""
     result = requests.Response()
     result.status_code = status
     result.encoding = "utf-8"
@@ -36,18 +37,24 @@ def response(body: Any, status: int = 200, *, raw: bool = False) -> requests.Res
 
 @dataclass
 class ActivityUpstream:
+    """Control upstream HTTP failures without replacing application behavior."""
+
     pages: list[requests.Response | Exception] = field(default_factory=list)
     queries: list[dict[str, list[str]]] = field(default_factory=list)
     requested_paths: list[str] = field(default_factory=list)
     downloads: list[str] = field(default_factory=list)
     empty_logs: bool = False
+    url_response: requests.Response | Exception | None = None
+    download_responses: dict[str, requests.Response | Exception] = field(default_factory=dict)
 
 
 @pytest.fixture
 def activity_upstream(offline: OfflineSafety) -> ActivityUpstream:
+    """Dispatch controlled acquisition and download responses at the HTTP boundary."""
     upstream = ActivityUpstream()
 
     def dispatch(request: requests.PreparedRequest) -> requests.Response | None:
+        """Leave unexpected requests to the offline safety guard."""
         url = urlsplit(cast(str, request.url))
         if url.netloc == "tcm.invalid" and url.path == "/api/v1/pat/login":
             return response({"sessionToken": "synthetic-session", "tenantId": "tenant"})
@@ -64,12 +71,21 @@ def activity_upstream(offline: OfflineSafety) -> ActivityUpstream:
             if request.method == "POST":
                 paths = json.loads(cast(str, request.body))["files"]
                 upstream.requested_paths.extend(paths)
+                if isinstance(upstream.url_response, Exception):
+                    raise upstream.url_response
+                if upstream.url_response is not None:
+                    return upstream.url_response
                 return response({"files": [
                     {"path": path, "url": f"https://download.invalid/{index}"}
                     for index, path in enumerate(paths)
                 ]})
         if url.netloc == "download.invalid" and request.method == "GET":
             upstream.downloads.append(url.path)
+            if url.path in upstream.download_responses:
+                download = upstream.download_responses[url.path]
+                if isinstance(download, Exception):
+                    raise download
+                return download
             event = {"eventType": EVENT_TYPE, "eventTime": "2026-01-01T01:00:00Z",
                      "actorUserLuid": "actor", "scopedMetricId": "metric",
                      "subscriptionOperation": "subscribe"}
@@ -94,6 +110,7 @@ def activity_upstream(offline: OfflineSafety) -> ActivityUpstream:
 
 
 def analyze(offline: OfflineSafety, **overrides: Any) -> dict[str, Any]:
+    """Exercise the real Flask route and require a retained analysis result."""
     result = offline.app.app.test_client().post(
         "/tcm-activity-logs", json={**PAYLOAD, **overrides},
     )
@@ -105,19 +122,157 @@ def analyze(offline: OfflineSafety, **overrides: Any) -> dict[str, Any]:
 
 @pytest.fixture
 def unsafe_effects(offline: OfflineSafety, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Capture forbidden extraction/publication attempts without native execution."""
     effects: list[str] = []
 
     def extraction(*args: Any) -> dict[str, Any]:
+        """Record an extraction attempt."""
         effects.append("extraction")
         return {"success": True, "row_count": len(args[0])}
 
     def publication(*args: Any) -> dict[str, Any]:
+        """Record a publication attempt."""
         effects.append("publication")
         return {"success": True, "datasource_id": "synthetic-datasource"}
 
     monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
     monkeypatch.setattr(offline.app, "publish_hyper_file", publication)
     return effects
+
+
+def assert_incomplete_analysis(data: dict[str, Any], rows: int, effects: list[str]) -> None:
+    """Require recovered analysis, warnings, and blocked replacement together."""
+    assert data["retrieval_complete"] is False
+    assert data["retrieval_status"] == "incomplete"
+    assert data["publication_status"] == "blocked"
+    assert data["hyper_file"] is None
+    assert data["published_datasources"] == effects == []
+    assert len(data["events_data"]) == data["events_analyzed"] == rows
+    assert "incomplete" in data["summary"].lower()
+    assert "no " not in data["summary"].lower()
+    assert any(not item["success"] and "incomplete" in item["message"].lower()
+               for item in data["results"])
+    assert any(state["warnings"] for state in data["retrieval_ranges"])
+
+
+@pytest.mark.parametrize("entries", [
+    [{"path": OTHER_PATH, "url": "https://download.invalid/other"}],
+    [{"path": OTHER_PATH, "url": "https://download.invalid/other"}, {"path": PATH}],
+    [{"path": OTHER_PATH, "url": "https://download.invalid/other"}, 42],
+    [{"path": OTHER_PATH, "url": "https://download.invalid/other"},
+     {"path": "/unexpected", "url": "https://download.invalid/extra"}],
+    [{"path": OTHER_PATH, "url": "https://download.invalid/other"},
+     {"path": PATH, "url": 42}],
+], ids=["missing", "missing-url", "non-object", "extra", "invalid-url"])
+def test_partial_url_entries_recover_valid_siblings(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str], entries: list[Any],
+) -> None:
+    """Incomplete URL collections cannot discard usable entries or permit replacement."""
+    activity_upstream.pages = [response({"filePaths": [PATH, OTHER_PATH]})]
+    activity_upstream.url_response = response({"files": entries})
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, publish_datasources=True)
+    assert_incomplete_analysis(data, 1, unsafe_effects)
+    assert activity_upstream.downloads == ["/other"]
+    assert data["log_count"] == 1
+    assert OTHER_PATH in (offline.output / data["output_file"]).read_text()
+
+
+@pytest.mark.parametrize("failure", [
+    response("denied", 403), requests.exceptions.Timeout("synthetic URL timeout"),
+    response("not-json", raw=True), response([]), response({}),
+    response({"files": None}), response({"files": {}}), response({"files": []}),
+], ids=["http", "timeout", "invalid-json", "non-object", "missing-files",
+        "null-files", "non-list-files", "empty-files"])
+def test_url_acquisition_failure_retains_zero_row_incomplete_analysis(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str], failure: requests.Response | Exception,
+) -> None:
+    """Acquisition failure is not successful no-data or an error-only response."""
+    activity_upstream.pages = [response({"filePaths": [PATH]})]
+    activity_upstream.url_response = failure
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, publish_datasources=True)
+    assert_incomplete_analysis(data, 0, unsafe_effects)
+    assert activity_upstream.downloads == []
+    assert data["retrieval_ranges"][0]["complete"] is False
+    assert data["log_count"] == 0
+
+
+@pytest.mark.parametrize("failure", [
+    response("unavailable", 503), requests.exceptions.Timeout("synthetic download timeout"),
+], ids=["http", "timeout"])
+@pytest.mark.parametrize("recover_sibling", [True, False], ids=["partial", "zero-recovered"])
+def test_download_failure_marks_every_owner_and_retains_siblings(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str], failure: requests.Response | Exception, recover_sibling: bool,
+) -> None:
+    """A shared failed file taints both owning chunks, but not an unrelated chunk."""
+    activity_upstream.pages = [
+        response({"filePaths": [PATH]}), response({"filePaths": [PATH]}),
+        response({"filePaths": [OTHER_PATH] if recover_sibling else []}),
+    ]
+    activity_upstream.download_responses["/0"] = failure
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, end_date="2026-01-15", publish_datasources=True)
+    assert_incomplete_analysis(data, int(recover_sibling), unsafe_effects)
+    assert [state["complete"] for state in data["retrieval_ranges"]] == [False, False, True]
+    assert all(state["warnings"] for state in data["retrieval_ranges"][:2])
+    assert data["retrieval_ranges"][2]["warnings"] == []
+    assert data["failed_count"] == 1
+    assert activity_upstream.requested_paths == ([PATH, OTHER_PATH] if recover_sibling else [PATH])
+
+
+def test_missing_url_marks_all_owners_without_tainting_reordered_sibling(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str],
+) -> None:
+    """Match responses by path, not position, and retain all owners of missing paths."""
+    activity_upstream.pages = [response({"filePaths": [PATH]}),
+                               response({"filePaths": [PATH]}),
+                               response({"filePaths": [OTHER_PATH]})]
+    activity_upstream.url_response = response({"files": [
+        {"path": OTHER_PATH, "url": "https://download.invalid/other"},
+    ]})
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, end_date="2026-01-15", publish_datasources=True)
+    assert_incomplete_analysis(data, 1, unsafe_effects)
+    assert [state["complete"] for state in data["retrieval_ranges"]] == [False, False, True]
+    assert data["retrieval_ranges"][2]["warnings"] == []
+
+
+@pytest.mark.parametrize("invalid_entry", [42, {"path": "/extra", "url": "https://download.invalid/extra"}])
+def test_extra_or_invalid_url_entry_cannot_establish_complete_retrieval(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str], invalid_entry: Any,
+) -> None:
+    """Even full requested coverage cannot hide an invalid or unexpected response entry."""
+    activity_upstream.pages = [response({"filePaths": [PATH]})]
+    activity_upstream.url_response = response({"files": [
+        {"path": PATH, "url": "https://download.invalid/valid"}, invalid_entry,
+    ]})
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, publish_datasources=True)
+    assert_incomplete_analysis(data, 1, unsafe_effects)
+    assert activity_upstream.downloads == ["/valid"]
+
+
+def test_reordered_url_entries_preserve_path_content_identity(offline: OfflineSafety,
+                                                            activity_upstream: ActivityUpstream) -> None:
+    """Reordering valid URL entries preserves complete retrieval and raw file attribution."""
+    activity_upstream.pages = [response({"filePaths": [PATH, OTHER_PATH]})]
+    activity_upstream.url_response = response({"files": [
+        {"path": OTHER_PATH, "url": "https://download.invalid/other"},
+        {"path": PATH, "url": "https://download.invalid/first"},
+    ]})
+    activity_upstream.download_responses["/first"] = response("", raw=True)
+    data = analyze(offline)
+    assert data["retrieval_complete"] is True
+    assert len(data["events_data"]) == 1
+    raw_logs = (offline.output / data["output_file"]).read_text()
+    assert f"LOG FILE: {OTHER_PATH}\n" in raw_logs
+    assert f"LOG FILE: {PATH}\n" in raw_logs
 
 
 @pytest.mark.parametrize("failure", [
