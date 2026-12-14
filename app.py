@@ -3862,42 +3862,56 @@ def tcm_activity_logs():
         results.append({'success': True, 'message': f'🔗 Getting download URLs for {len(all_file_paths)} file(s)...'})
         
         urls_result = tcm_get_download_urls(tcm_uri, session_token, tenant_id, site_luid, all_file_paths)
-        
+
+        def mark_paths_incomplete(paths, warning):
+            """Attribute file failures to every owning range, including shared files."""
+            for path in paths:
+                for state in path_ranges[path]:
+                    state['complete'] = False
+                    if warning not in state['warnings']:
+                        state['warnings'].append(warning)
+            results.append({'success': False, 'message': f'⚠️ Incomplete retrieval: {warning}'})
+
+        files_by_path = {}
         if not urls_result['success']:
-            return jsonify({
-                'success': False,
-                'error': f"Failed to get download URLs: {urls_result['error']}",
-                'response': urls_result.get('response', '')
-            })
-        
-        # The response has a 'files' array, each with its own 'url'
-        response_data = urls_result['data']
-        files_with_urls = response_data.get('files', [])
-        
-        if not files_with_urls:
-            return jsonify({
-                'success': False,
-                'error': 'No files with download URLs found in response',
-                'response': json.dumps(response_data)
-            })
-        
+            mark_paths_incomplete(all_file_paths, f"Failed to get download URLs: {urls_result['error']}")
+        else:
+            response_data = urls_result['data']
+            entries = response_data.get('files') if isinstance(response_data, dict) else None
+            if not isinstance(entries, list):
+                mark_paths_incomplete(all_file_paths, 'Missing or invalid download URL collection')
+            else:
+                for entry in entries:
+                    path = entry.get('path') if isinstance(entry, dict) else None
+                    if not isinstance(path, str) or path not in path_ranges:
+                        mark_paths_incomplete(all_file_paths, 'Invalid or unexpected download URL entry')
+                        continue
+                    download_url = entry.get('url')
+                    if not isinstance(download_url, str) or not download_url.strip():
+                        mark_paths_incomplete([path], f'Missing or invalid download URL for {path}')
+                        continue
+                    if path in files_by_path:
+                        mark_paths_incomplete([path], f'Duplicate download URL entry for {path}')
+                        continue
+                    files_by_path[path] = entry
+                for path in all_file_paths:
+                    if path not in files_by_path:
+                        mark_paths_incomplete([path], f'No usable download URL returned for {path}')
+
+        files_with_urls = list(files_by_path.values())
         results.append({'success': True, 'message': f'✅ Got download URLs for {len(files_with_urls)} file(s)'})
         
         # Step 5: Download each log file
         results.append({'success': True, 'message': f'⬇️  Downloading {len(files_with_urls)} log file(s)...'})
         
         all_logs = []
+        downloaded_logs = []
         downloaded_count = 0
-        failed_count = 0
+        failed_count = len(all_file_paths) - len(files_with_urls)
         
         for i, file_obj in enumerate(files_with_urls, 1):
-            download_url = file_obj.get('url')
-            file_path = file_obj.get('path', f'file_{i}')
-            
-            if not download_url:
-                results.append({'success': False, 'message': f'  ⚠️  File {i}: No download URL'})
-                failed_count += 1
-                continue
+            download_url = file_obj['url']
+            file_path = file_obj['path']
             
             if i % 10 == 0:
                 results.append({'success': True, 'message': f'  [{i}/{len(files_with_urls)}] Downloading...'})
@@ -3906,6 +3920,8 @@ def tcm_activity_logs():
             
             if download_result['success']:
                 log_content = download_result['content']
+                downloaded_logs.append({'path': file_path, 'content': log_content,
+                                        'ranges': path_ranges[file_path]})
                 all_logs.append(f"\n{'='*80}\n")
                 all_logs.append(f"LOG FILE: {file_path}\n")
                 all_logs.append(f"{'='*80}\n")
@@ -3915,19 +3931,22 @@ def tcm_activity_logs():
                 downloaded_count += 1
             else:
                 failed_count += 1
+                mark_paths_incomplete([file_path], f'Download failed for {file_path}: {download_result["error"]}')
                 if failed_count <= 5:  # Only show first 5 failures
                     results.append({'success': False, 'message': f'  ❌ File {i} failed: {download_result["error"]}'})
         
         # Combine all logs
         combined_logs = ''.join(all_logs)
         results.append({'success': True, 'message': f'✅ Downloaded {downloaded_count}/{len(files_with_urls)} log file(s)'})
+        retrieval_complete = bool(retrieval_ranges) and all(state['complete'] for state in retrieval_ranges)
         
         # Step 6: Analyze the logs to extract subscription data
         results.append({'success': True, 'message': '\n📊 Analyzing subscription changes...'})
         
         # Parse all logs to extract subscription events
         subscription_events = []
-        for log_entry in all_logs:
+        for downloaded_log in downloaded_logs:
+            log_entry = downloaded_log['content']
             if not log_entry.strip() or log_entry.startswith('=') or log_entry.startswith('LOG FILE:'):
                 continue
             
