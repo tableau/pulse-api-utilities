@@ -47,7 +47,7 @@ def submit(page: Page, live_server: str) -> dict[str, Any]:
     return data
 
 
-def publishing_target(page: Page) -> None:
+def enable_publishing_with_target(page: Page) -> None:
     """Enable publishing with synthetic target values that exercise normalization."""
     page.locator("#tcm_publish_datasources").check()
     page.locator("#tcm_tableau_server").fill("https://tableau.invalid///")
@@ -77,7 +77,7 @@ def test_cancel_replacement_preserves_previous_results_without_side_effects(
     previous_progress = page.locator("#progress").inner_text()
     previous_data = page.evaluate("window.tcmEventsData")
     previous_download = download_rows(page)
-    publishing_target(page)
+    enable_publishing_with_target(page)
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
     upstream_calls: list[str] = []
     dispatch = offline.dispatch
@@ -121,7 +121,7 @@ def test_accept_replacement_confirms_submitted_target_and_date_scope(
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]}),
                                http_response({"files": []})]
     open_form(page, live_server, default_dates=date_range == "last_7_days")
-    publishing_target(page)
+    enable_publishing_with_target(page)
     if date_range == "custom":
         page.locator("#tcm_end_date").fill("2026-01-03")
     posts: list[Request] = []
@@ -144,14 +144,9 @@ def test_accept_replacement_confirms_submitted_target_and_date_scope(
         assert value in message
     assert "https://tableau.invalid/" not in message
     assert "  Synthetic" not in message
-    assert re.search(r"replac|overwrit", message, re.I)
-    assert re.search(r"not\s+(?:be\s+)?append|no\s+append", message, re.I)
-    assert re.search(r"histor|previous|existing", message, re.I)
-    assert re.search(r"lost|loss|remov|discard|replac|overwrit", message, re.I)
-    assert re.search(r"only|limited|selected", message, re.I)
-    assert "subscription-only" in message.lower()
-    assert "Event Type" in message
-    assert "filter" in message.lower()
+    assert "Replace the existing datasource contents? This does not append data." in message
+    assert "Existing history is replaced with only the selected types and date range." in message
+    assert "Subscription-only reports may require Event Type filters." in message
     if date_range == "custom":
         assert "2026-01-01" in message
         assert "2026-01-03" in message
@@ -167,10 +162,10 @@ def test_accept_replacement_confirms_submitted_target_and_date_scope(
         assert payload["start_date"] == "2026-01-01"
         assert payload["end_date"] == "2026-01-03"
     assert payload["site_luid"] == "log-site"
-    assert payload["tableau_server"].rstrip("/") == "https://tableau.invalid"
-    assert payload["tableau_site_id"].strip() == "synthetic-site"
-    assert payload["project_name"].strip() == "Synthetic project"
-    assert payload["datasource_prefix"].strip() == "Synthetic prefix"
+    assert payload["tableau_server"] == "https://tableau.invalid"
+    assert payload["tableau_site_id"] == "synthetic-site"
+    assert payload["project_name"] == "Synthetic project"
+    assert payload["datasource_prefix"] == "Synthetic prefix"
     assert pending.value.status == 200
     assert pending.value.json()["retrieval_complete"] is True
     assert all(query["eventType"] == [EVENT_TYPE] for query in activity_upstream.queries)
@@ -207,7 +202,7 @@ def test_acknowledged_publication_retains_retrieval_and_download(
     monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
     monkeypatch.setattr(offline.app, "publish_hyper_file", publication)
     open_form(page, live_server)
-    publishing_target(page)
+    enable_publishing_with_target(page)
     posts: list[Request] = []
     page.on("request", lambda request: posts.append(request) if request.method == "POST" else None)
     page.once("dialog", lambda dialog: dialog.accept())
@@ -255,7 +250,7 @@ def test_rejected_acknowledgement_clears_stale_results_and_shows_real_400(
     open_form(page, live_server)
     submit(page, live_server)
     expect(page.get_by_role("button", name="📥 Download CSV", exact=True)).to_be_visible()
-    publishing_target(page)
+    enable_publishing_with_target(page)
     page.evaluate("""() => {
         const fetch = window.fetch;
         window.fetch = (url, options) => {
