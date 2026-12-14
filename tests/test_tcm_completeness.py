@@ -549,3 +549,203 @@ def test_complete_nonempty_outcome(
     assert data["publication_status"] == expected
     assert len(extracted) == 1
     assert len(published) == int(publish)
+
+
+@pytest.mark.parametrize("lookup", ["users", "definitions", "metric"])
+@pytest.mark.parametrize("failure", [
+    response("unavailable", 503), requests.exceptions.Timeout("synthetic lookup timeout"),
+    response("invalid", raw=True),
+], ids=["http", "timeout", "malformed"])
+def test_enrichment_failures_warn_without_blocking_complete_publication(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str], lookup: str, failure: requests.Response | Exception,
+) -> None:
+    """Name lookup failures are warnings, not missing source events or publication guards."""
+    activity_upstream.pages = [response({"filePaths": [PATH]})]
+    dispatch = offline.dispatch
+    assert dispatch is not None
+    paths = {"users": "/api/3.19/sites/site/users", "definitions": "/api/-/pulse/definitions",
+             "metric": "/api/-/pulse/metrics/metric"}
+    calls: list[str] = []
+
+    def failing_lookup(request: requests.PreparedRequest) -> requests.Response | None:
+        if urlsplit(cast(str, request.url)).path == paths[lookup]:
+            calls.append(lookup)
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        return dispatch(request)
+
+    offline.dispatch = failing_lookup
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, publish_datasources=True)
+    assert calls == [lookup]
+    assert data["retrieval_complete"] is True
+    assert data["retrieval_ranges"][0]["warnings"] == []
+    assert data["publication_status"] == "succeeded"
+    assert unsafe_effects == ["extraction", "publication"]
+    assert len(exported_rows(offline, data)) == 2
+    assert any(not item["success"] and lookup in item["message"].lower()
+               for item in data["results"])
+
+
+def test_later_user_page_failure_warns_without_tainting_retrieval(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str],
+) -> None:
+    """A failed second user page cannot silently masquerade as complete enrichment."""
+    activity_upstream.pages = [response({"filePaths": [PATH]})]
+    dispatch = offline.dispatch
+    assert dispatch is not None
+    pages: list[str] = []
+
+    def user_pages(request: requests.PreparedRequest) -> requests.Response | None:
+        url = urlsplit(cast(str, request.url))
+        if url.path == "/api/3.19/sites/site/users":
+            page = parse_qs(url.query)["pageNumber"][0]
+            pages.append(page)
+            if page == "1":
+                users = ''.join(f'<user id="user-{i}" name="name-{i}"/>' for i in range(1000))
+                return response('<tsResponse xmlns="http://tableau.com/api">'
+                                '<pagination totalAvailable="1001"/><users>' + users
+                                + '</users></tsResponse>', raw=True)
+            return response("unavailable", 503)
+        return dispatch(request)
+
+    offline.dispatch = user_pages
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, publish_datasources=True)
+    assert pages == ["1", "2"]
+    assert data["retrieval_complete"] is True
+    assert data["publication_status"] == "succeeded"
+    assert unsafe_effects == ["extraction", "publication"]
+    assert any(not item["success"] and "users" in item["message"].lower()
+               for item in data["results"])
+
+
+@pytest.mark.parametrize("failure", [response("denied", 401),
+                                      requests.exceptions.Timeout("synthetic auth timeout")],
+                         ids=["http", "timeout"])
+def test_tableau_auth_failure_blocks_publication_but_retains_complete_analysis(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str], failure: requests.Response | Exception,
+) -> None:
+    """Failed enrichment credentials cannot erase complete rows or reach publication."""
+    activity_upstream.pages = [response({"filePaths": [PATH]})]
+    dispatch = offline.dispatch
+    assert dispatch is not None
+    calls: list[str] = []
+
+    def denied_auth(request: requests.PreparedRequest) -> requests.Response | None:
+        if urlsplit(cast(str, request.url)).path == "/api/3.19/auth/signin":
+            calls.append("auth")
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        return dispatch(request)
+
+    offline.dispatch = denied_auth
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, publish_datasources=True)
+    assert calls == ["auth"]
+    assert data["retrieval_complete"] is True
+    assert data["retrieval_status"] == "complete"
+    assert data["publication_status"] == "blocked"
+    assert "credentials unavailable" in data["publication_message"].lower()
+    assert "publication" not in unsafe_effects
+    assert data["published_datasources"] == []
+    assert len(data["events_data"]) == 1
+    assert data["events_data"][0]["metric_name"] == ""
+    assert len(exported_rows(offline, data)) == 2
+    assert '"scopedMetricId": "metric"' in (offline.output / data["output_file"]).read_text()
+
+
+def test_complete_empty_range_does_not_block_nonempty_sibling_publication(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str],
+) -> None:
+    """Eligibility applies to complete retrieval and total rows, not rows in every chunk."""
+    activity_upstream.pages = [response({"filePaths": []}), response({"filePaths": [PATH]})]
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, end_date="2026-01-08", publish_datasources=True)
+    assert data["retrieval_complete"] is True
+    assert [state["complete"] for state in data["retrieval_ranges"]] == [True, True]
+    assert data["publication_status"] == "succeeded"
+    assert unsafe_effects == ["extraction", "publication"]
+    assert len(exported_rows(offline, data)) == 2
+
+
+@pytest.mark.parametrize("stage", ["extraction", "publication"])
+@pytest.mark.parametrize("failure", [
+    {"success": False, "error": "synthetic stage failure"},
+    RuntimeError("synthetic stage exception"), requests.exceptions.Timeout("synthetic stage timeout"),
+], ids=["returned-failure", "exception", "timeout"])
+def test_attempted_stage_failure_retains_complete_rows_and_exports_without_retry(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    stage: str, failure: dict[str, Any] | Exception,
+) -> None:
+    """An attempted output failure is distinct from incomplete retrieval or a blocked attempt."""
+    activity_upstream.pages = [response({"filePaths": [PATH]})]
+    calls: list[str] = []
+
+    def extraction(*args: Any) -> dict[str, Any]:
+        calls.append("extraction")
+        assert len(args[0]) == 1
+        if stage == "extraction":
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        return {"success": True, "row_count": len(args[0])}
+
+    def publication(*args: Any) -> dict[str, Any]:
+        calls.append("publication")
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
+    monkeypatch.setattr(offline.app, "publish_hyper_file", publication)
+    data = analyze(offline, publish_datasources=True)
+    assert calls == (["extraction"] if stage == "extraction" else ["extraction", "publication"])
+    assert data["retrieval_complete"] is True
+    assert data["retrieval_ranges"][0]["warnings"] == []
+    assert data["publication_status"] == "failed"
+    assert data["published_datasources"] == []
+    assert bool(data["hyper_file"]) == (stage == "publication")
+    assert len(data["events_data"]) == 1
+    assert len(exported_rows(offline, data)) == 2
+    assert '"scopedMetricId": "metric"' in (offline.output / data["output_file"]).read_text()
+    assert stage in data["publication_message"].lower()
+    if stage == "publication" and isinstance(failure, requests.exceptions.Timeout):
+        messages = data["publication_message"] + " ".join(item["message"] for item in data["results"])
+        assert "unknown" in messages.lower() or "uncertain" in messages.lower()
+        assert "unchanged" not in messages.lower()
+
+
+def test_native_unavailable_is_blocked_with_reason(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, unsafe_effects: list[str],
+) -> None:
+    activity_upstream.pages = [response({"filePaths": [PATH]})]
+    data = analyze(offline, publish_datasources=True)
+    assert data["retrieval_complete"] is True
+    assert data["publication_status"] == "blocked"
+    assert "tableauhyperapi" in data["publication_message"]
+    assert unsafe_effects == []
+    assert len(exported_rows(offline, data)) == 2
+
+
+@pytest.mark.parametrize("publish", [True, False])
+def test_early_empty_analysis_has_consistent_outcome_keys(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, publish: bool,
+) -> None:
+    activity_upstream.pages = [response({"filePaths": []})]
+    data = analyze(offline, publish_datasources=publish)
+    assert data["retrieval_complete"] is True
+    assert data["publication_status"] == ("blocked" if publish else "not_requested")
+    assert data.get("publication_message") == (
+        "Publication blocked: retrieval must be complete and contain rows" if publish else None)
+    assert data.get("log_count") == data.get("failed_count") == 0
+    assert data.get("unique_users") == data.get("unique_metrics") == 0
+    assert "csv_file" in data and data["csv_file"] is None
+    assert "output_file" in data and data["output_file"] is None
