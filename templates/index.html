@@ -2375,15 +2375,15 @@
                 displayEvents.forEach((row, index) => {
                     const bgColor = index % 2 === 0 ? '#fff' : '#f9f9f9';
                     eventsTableHTML += '<tr style="background-color: ' + bgColor + ';">';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + (row.event_time || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + (row.event_type || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + (row.subscription_operation || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + (row.subscriber_user_id || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + (row.subscriber_user_name || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + (row.metric_id || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + (row.metric_name || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + (row.initiating_user_id || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + (row.initiating_user_name || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + escapeText(row.event_time || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + escapeText(row.event_type || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + escapeText(row.subscription_operation || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.subscriber_user_id || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.subscriber_user_name || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.metric_id || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.metric_name || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.initiating_user_id || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.initiating_user_name || '') + '</td>';
                     eventsTableHTML += '</tr>';
                 });
                 
@@ -2396,7 +2396,7 @@
                 }
                 
                 if (result.csv_file) {
-                    eventsTableHTML += '<p style="margin-top: 10px; color: #28a745; font-size: 12px;">📁 CSV file saved: ' + result.csv_file + '</p>';
+                    eventsTableHTML += '<p style="margin-top: 10px; color: #28a745; font-size: 12px;">📁 CSV file saved: ' + escapeText(result.csv_file) + '</p>';
                 }
                 
                 eventsTableHTML += '</div>';
