@@ -3682,6 +3682,7 @@ def tcm_activity_logs():
         results = []
         publish_datasources = data.get('publish_datasources') == 'on' or data.get('publish_datasources') == True
         publication_status = 'blocked' if publish_datasources else 'not_requested'
+        publication_message = None
         
         # Extract form data
         tcm_uri = data.get('tcm_uri', '').rstrip('/')
@@ -3839,13 +3840,20 @@ def tcm_activity_logs():
             else:
                 summary = 'Incomplete retrieval; recovered 0 files'
             if publish_datasources:
-                results.append({'success': False, 'message': 'Publication blocked: retrieval must be complete and contain rows'})
+                publication_message = 'Publication blocked: retrieval must be complete and contain rows'
+                results.append({'success': False, 'message': publication_message})
             
             return jsonify({
                 'success': True,
                 'results': results,
                 'summary': summary,
                 'file_count': 0,
+                'log_count': 0,
+                'failed_count': 0,
+                'unique_users': 0,
+                'unique_metrics': 0,
+                'csv_file': None,
+                'output_file': None,
                 'events_data': [],
                 'events_analyzed': 0,
                 'hyper_file': None,
@@ -3853,7 +3861,8 @@ def tcm_activity_logs():
                 'retrieval_complete': retrieval_complete,
                 'retrieval_status': 'complete' if retrieval_complete else 'incomplete',
                 'retrieval_ranges': retrieval_ranges,
-                'publication_status': publication_status
+                'publication_status': publication_status,
+                'publication_message': publication_message
             })
         
         results.append({'success': True, 'message': f'\n✅ Total files to download: {len(all_file_paths)}'})
@@ -4094,8 +4103,8 @@ def tcm_activity_logs():
                         
                         page_number += 1
                     else:
+                        results.append({'success': False, 'message': f'  ⚠️  Failed to fetch users: {users_response.status_code}'})
                         if page_number == 1:
-                            results.append({'success': False, 'message': f'  ⚠️  Failed to fetch users: {users_response.status_code}'})
                             print(f"DEBUG: Users response: {users_response.text[:500]}")
                         break
                 
@@ -4212,9 +4221,11 @@ def tcm_activity_logs():
                                     if i <= 3:
                                         print(f"DEBUG: Metric {i} - could not extract name")
                             else:
+                                results.append({'success': False, 'message': f'  ⚠️  Failed to fetch metric {metric_id}: {metric_response.status_code}'})
                                 if i <= 3:
                                     print(f"DEBUG: Metric {i} fetch failed: {metric_response.text[:200]}")
                         except Exception as e:
+                            results.append({'success': False, 'message': f'  ⚠️  Error fetching metric {metric_id}: {str(e)}'})
                             if i <= 3:
                                 print(f"DEBUG: Metric {i} exception: {str(e)}")
                             continue
@@ -4229,7 +4240,7 @@ def tcm_activity_logs():
                     print(f"DEBUG: Definitions response: {definitions_response.text[:500]}")
                     metric_name_map = {}
             except Exception as e:
-                results.append({'success': False, 'message': f'  ⚠️  Error fetching metrics: {str(e)}'})
+                results.append({'success': False, 'message': f'  ⚠️  Error fetching definitions or metrics: {str(e)}'})
                 metric_name_map = {}
         
         # Step 8: Enrich events with user names and metric names
@@ -4332,12 +4343,15 @@ def tcm_activity_logs():
                 ('Initiating User Name', 'text', 'initiating_user_name')
             ]
             
-            hyper_result = create_hyper_extract_from_data(
-                enriched_events,
-                hyper_columns,
-                hyper_path,
-                'Subscription_Events'
-            )
+            try:
+                hyper_result = create_hyper_extract_from_data(
+                    enriched_events,
+                    hyper_columns,
+                    hyper_path,
+                    'Subscription_Events'
+                )
+            except Exception as e:
+                hyper_result = {'success': False, 'error': str(e)}
             
             print(f"DEBUG: Hyper result: {hyper_result}")
             
@@ -4355,7 +4369,11 @@ def tcm_activity_logs():
         published_datasources = []
         
         if publish_datasources and (not retrieval_complete or not enriched_events):
-            results.append({'success': False, 'message': 'Publication blocked: retrieval must be complete and contain rows'})
+            publication_message = 'Publication blocked: retrieval must be complete and contain rows'
+            results.append({'success': False, 'message': publication_message})
+        elif publish_datasources and not tableau_auth['success']:
+            publication_message = 'Publication blocked: Tableau credentials unavailable'
+            results.append({'success': False, 'message': publication_message})
         elif publish_datasources and hyper_files and hyper_result and hyper_result.get('success'):
             publication_status = 'failed'
             results.append({'success': True, 'message': '\n📤 Publishing datasource to Tableau Cloud...'})
@@ -4370,18 +4388,22 @@ def tcm_activity_logs():
             ds_name = f"{datasource_prefix} - Subscription Events"
             results.append({'success': True, 'message': f'  📊 Publishing: {ds_name}'})
             
-            publish_result = publish_hyper_file(
-                tableau_server,
-                site_id_returned,
-                auth_token,
-                project_name,
-                ds_name,
-                hyper_path,
-                api_version
-            )
+            try:
+                publish_result = publish_hyper_file(
+                    tableau_server,
+                    site_id_returned,
+                    auth_token,
+                    project_name,
+                    ds_name,
+                    hyper_path,
+                    api_version
+                )
+            except Exception as e:
+                publish_result = {'success': False, 'error': str(e)}
             
             if publish_result['success']:
                 publication_status = 'succeeded'
+                publication_message = 'Publication succeeded'
                 published_datasources.append({
                     'name': ds_name,
                     'id': publish_result['datasource_id'],
@@ -4391,12 +4413,16 @@ def tcm_activity_logs():
                 if publish_result.get('web_url'):
                     results.append({'success': True, 'message': f'     🔗 {publish_result["web_url"]}'})
             else:
+                # The helper may return a caught transport timeout after the server accepted replacement.
+                publication_message = f'Publication failed: {publish_result["error"]}. Remote outcome is unknown; verify before retrying.'
                 results.append({'success': False, 'message': f'     ❌ Failed: {publish_result["error"]}'})
         elif publish_datasources and not HYPER_AVAILABLE:
+            publication_message = 'Publication blocked: tableauhyperapi not installed'
             results.append({'success': False, 'message': '\n⚠️  Cannot publish: tableauhyperapi not installed'})
             results.append({'success': True, 'message': '   Run: pip install tableauhyperapi'})
         elif publish_datasources and hyper_result and not hyper_result.get('success'):
             publication_status = 'failed'
+            publication_message = f'Publication failed: extraction failed: {hyper_result["error"]}'
         
         # Step 11: Save combined logs to text file (optional, for debugging)
         output_filename = f"tcm_metric_subscription_logs_{date_file_label}_{site_luid}_{timestamp}.txt"
@@ -4466,7 +4492,8 @@ def tcm_activity_logs():
             'retrieval_complete': retrieval_complete,
             'retrieval_status': 'complete' if retrieval_complete else 'incomplete',
             'retrieval_ranges': retrieval_ranges,
-            'publication_status': publication_status
+            'publication_status': publication_status,
+            'publication_message': publication_message
         })
         
     except Exception as e:
