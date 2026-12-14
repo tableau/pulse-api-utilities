@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+from functools import partial
 import json
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
@@ -42,6 +43,72 @@ def unsafe_effects(offline: OfflineSafety, monkeypatch: pytest.MonkeyPatch) -> l
     monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
     monkeypatch.setattr(offline.app, "publish_hyper_file", publication)
     return effects
+
+
+@pytest.mark.parametrize("publish", [True, "on"], ids=["boolean-publish", "form-publish"])
+@pytest.mark.parametrize("acknowledgement", [
+    {}, {"acknowledge_replacement": False}, {"acknowledge_replacement": None},
+    {"acknowledge_replacement": ""}, {"acknowledge_replacement": "true"},
+    {"acknowledge_replacement": "on"}, {"acknowledge_replacement": "false"},
+    {"acknowledge_replacement": 0}, {"acknowledge_replacement": 1},
+    {"acknowledge_replacement": -1}, {"acknowledge_replacement": 1.0},
+    {"acknowledge_replacement": []}, {"acknowledge_replacement": [True]},
+    {"acknowledge_replacement": {}}, {"acknowledge_replacement": {"confirmed": True}},
+], ids=["missing", "false", "null", "empty-string", "true-string", "on-string",
+        "false-string", "zero", "one", "negative", "float-one", "empty-array",
+        "array", "empty-object", "object"])
+def test_publishing_requires_literal_true_acknowledgement_before_any_effects(
+    offline: OfflineSafety, monkeypatch: pytest.MonkeyPatch,
+    publish: bool | str, acknowledgement: dict[str, Any],
+) -> None:
+    """Reject unacknowledged replacement before authentication or output creation."""
+    calls: list[requests.PreparedRequest] = []
+    effects: list[str] = []
+
+    def capture_dispatch(request: requests.PreparedRequest) -> requests.Response:
+        calls.append(request)
+        # Stop old code at login without triggering the offline denial/teardown guard.
+        return http_response({"error": "synthetic remote call must not occur"}, 503)
+
+    def capture_effect(*args: Any, _name: str, **kwargs: Any) -> dict[str, Any]:
+        effects.append(_name)
+        return {"success": False, "error": "synthetic effect must not occur"}
+
+    offline.dispatch = capture_dispatch
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    for name in ("HyperProcess", "create_hyper_extract_from_data", "create_multi_table_hyper_extract",
+                 "publish_hyper_file", "publish_datasource_file"):
+        monkeypatch.setattr(offline.app, name, partial(capture_effect, _name=name))
+
+    response = offline.app.app.test_client().post(
+        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": publish, **acknowledgement},
+    )
+    data = response.get_json()
+    assert response.status_code == 400, (
+        f"Expected early acknowledgement validation; got {response.status_code}, "
+        f"body={data}, dispatch={[request.url for request in calls]}"
+    )
+    assert data["success"] is False
+    assert "acknowledge_replacement" in data["error"]
+    assert "boolean true" in data["error"].lower()
+    assert "retrieval_complete" not in data
+    assert "retrieval_status" not in data
+    assert "retrieval_ranges" not in data
+    assert calls == []
+    assert effects == []
+    assert list(offline.output.iterdir()) == []
+
+
+@pytest.mark.parametrize("publishing", [{}, {"publish_datasources": False}],
+                         ids=["omitted", "false"])
+def test_nonpublishing_needs_no_replacement_acknowledgement(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, publishing: dict[str, Any],
+) -> None:
+    activity_upstream.pages = [http_response({"files": []})]
+    assert "acknowledge_replacement" not in PAYLOAD
+    data = request_activity_report(offline, **publishing)
+    assert data["retrieval_complete"] is True
+    assert data["publication_status"] == "not_requested"
 
 
 def assert_incomplete_analysis(data: dict[str, Any], rows: int, effects: list[str]) -> None:
@@ -92,7 +159,8 @@ def test_malformed_records_retain_siblings_and_taint_only_file_owners(
         "\n" + invalid + "\n" + json.dumps(subscription_record()) + "\n", raw=True,
     )
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, end_date="2026-01-15", publish_datasources=True)
+    data = request_activity_report(offline, end_date="2026-01-15", publish_datasources=True,
+                                   acknowledge_replacement=True)
     assert_incomplete_analysis(data, 2, unsafe_effects)
     assert [state["complete"] for state in data["retrieval_ranges"]] == [False, False, True]
     for state in data["retrieval_ranges"][:2]:
@@ -123,7 +191,7 @@ def test_structured_scalar_fields_are_rejected_before_fallback(
     event[field_name] = invalid
     activity_upstream.download_responses["/0"] = http_response(json.dumps(event), raw=True)
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert_incomplete_analysis(data, 0, unsafe_effects)
     warnings = " ".join(data["retrieval_ranges"][0]["warnings"])
     assert PATH in warnings and "line 1" in warnings and field_name in warnings
@@ -187,7 +255,7 @@ def test_partial_url_entries_recover_valid_siblings(
                                                      {"path": OTHER_PATH, "size": 0}]})]
     activity_upstream.url_response = http_response({"files": entries})
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert_incomplete_analysis(data, 1, unsafe_effects)
     assert activity_upstream.downloads == ["/other"]
     assert data["log_count"] == 1
@@ -208,7 +276,7 @@ def test_url_acquisition_failure_retains_zero_row_incomplete_analysis(
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
     activity_upstream.url_response = failure
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert_incomplete_analysis(data, 0, unsafe_effects)
     assert activity_upstream.downloads == []
     assert data["retrieval_ranges"][0]["complete"] is False
@@ -231,7 +299,8 @@ def test_download_failure_marks_every_owner_and_retains_siblings(
     ]
     activity_upstream.download_responses["/0"] = failure
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, end_date="2026-01-15", publish_datasources=True)
+    data = request_activity_report(offline, end_date="2026-01-15", publish_datasources=True,
+                                   acknowledge_replacement=True)
     assert_incomplete_analysis(data, int(recover_sibling), unsafe_effects)
     assert [state["complete"] for state in data["retrieval_ranges"]] == [False, False, True]
     assert all(state["warnings"] for state in data["retrieval_ranges"][:2])
@@ -252,7 +321,8 @@ def test_missing_url_marks_all_owners_without_tainting_reordered_sibling(
         {"path": OTHER_PATH, "url": "https://download.invalid/other"},
     ]})
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, end_date="2026-01-15", publish_datasources=True)
+    data = request_activity_report(offline, end_date="2026-01-15", publish_datasources=True,
+                                   acknowledge_replacement=True)
     assert_incomplete_analysis(data, 1, unsafe_effects)
     assert [state["complete"] for state in data["retrieval_ranges"]] == [False, False, True]
     assert data["retrieval_ranges"][2]["warnings"] == []
@@ -269,7 +339,7 @@ def test_extra_or_invalid_url_entry_cannot_establish_complete_retrieval(
         {"path": PATH, "url": "https://download.invalid/valid"}, invalid_entry,
     ]})
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert_incomplete_analysis(data, 1, unsafe_effects)
     assert activity_upstream.downloads == ["/valid"]
 
@@ -305,7 +375,7 @@ def test_later_page_failure_retains_rows_and_blocks_unsafe_effects(
 ) -> None:
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}], "pageToken": "next"}), failure]
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert unsafe_effects == []
     assert activity_upstream.requested_paths == [PATH]
     assert len(data["events_data"]) == 1
@@ -346,7 +416,7 @@ def test_unexpected_path_retains_siblings_and_blocks_replacement(
     if later_page:
         activity_upstream.pages.append(http_response({"files": [{"path": OTHER_PATH, "size": 0}]}))
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     expected_paths = [PATH, OTHER_PATH] if later_page else [PATH]
     assert activity_upstream.requested_paths == expected_paths
     assert len(activity_upstream.queries) == (2 if later_page else 1)
@@ -371,7 +441,7 @@ def test_invalid_first_page_is_not_successful_no_data(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, body: Any,
 ) -> None:
     activity_upstream.pages = [http_response(body), http_response({"files": []})]
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert data["retrieval_complete"] is False
     assert data["retrieval_status"] == "incomplete"
     assert data["publication_status"] == "blocked"
@@ -400,7 +470,7 @@ def test_explicit_empty_collection_is_complete_but_cannot_replace(
 ) -> None:
     activity_upstream.pages = [http_response({"files": []})]
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert unsafe_effects == []
     assert data["retrieval_complete"] is True
     assert data["retrieval_status"] == "complete"
@@ -420,7 +490,7 @@ def test_undocumented_collection_keys_are_rejected(
 ) -> None:
     activity_upstream.pages = [http_response({key: entries})]
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert_incomplete_analysis(data, 0, unsafe_effects)
     assert activity_upstream.requested_paths == activity_upstream.downloads == []
 
@@ -471,7 +541,7 @@ def test_listing_requires_objects_with_path(
     """Undocumented entries cannot establish complete retrieval or permit replacement."""
     activity_upstream.pages = [http_response({"files": [entry, {"path": OTHER_PATH, "size": 0}]})]
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert_incomplete_analysis(data, 1, unsafe_effects)
     assert activity_upstream.requested_paths == [OTHER_PATH]
 
@@ -482,7 +552,8 @@ def test_one_failed_range_does_not_discard_later_successful_range(
 ) -> None:
     activity_upstream.pages = [http_response("unavailable", 503), http_response({"files": [{"path": PATH, "size": 0}]})]
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, end_date="2026-01-08", publish_datasources=True)
+    data = request_activity_report(offline, end_date="2026-01-08", publish_datasources=True,
+                                   acknowledge_replacement=True)
     assert unsafe_effects == []
     assert len(data["events_data"]) == 1
     assert data["retrieval_complete"] is False
@@ -512,17 +583,19 @@ def test_zero_rows_after_download_cannot_start_extraction(
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
     activity_upstream.empty_logs = True
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert unsafe_effects == []
     assert data["events_data"] == []
     assert data["publication_status"] == "blocked"
     assert data["hyper_file"] is None
 
 
-@pytest.mark.parametrize("publish, expected", [(False, "not_requested"), (True, "succeeded")])
+@pytest.mark.parametrize("publish, expected", [
+    (False, "not_requested"), (True, "succeeded"), ("on", "succeeded"),
+])
 def test_complete_nonempty_outcome(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
-    publish: bool, expected: str,
+    publish: bool | str, expected: str,
 ) -> None:
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
     extracted: list[Any] = []
@@ -539,11 +612,12 @@ def test_complete_nonempty_outcome(
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
     monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
     monkeypatch.setattr(offline.app, "publish_hyper_file", publication)
-    data = request_activity_report(offline, publish_datasources=publish)
+    acknowledgement = {"acknowledge_replacement": True} if publish else {}
+    data = request_activity_report(offline, publish_datasources=publish, **acknowledgement)
     assert data["retrieval_complete"] is True
     assert data["publication_status"] == expected
     assert len(extracted) == 1
-    assert len(published) == int(publish)
+    assert len(published) == int(expected == "succeeded")
 
 
 @pytest.mark.parametrize("lookup", ["users", "definitions", "metric"])
@@ -573,7 +647,7 @@ def test_enrichment_failures_warn_without_blocking_complete_publication(
 
     offline.dispatch = failing_lookup
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert calls == [lookup]
     assert data["retrieval_complete"] is True
     assert data["retrieval_ranges"][0]["warnings"] == []
@@ -609,7 +683,7 @@ def test_later_user_page_failure_warns_without_tainting_retrieval(
 
     offline.dispatch = user_pages
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert pages == ["1", "2"]
     assert data["retrieval_complete"] is True
     assert data["publication_status"] == "succeeded"
@@ -641,7 +715,7 @@ def test_tableau_auth_failure_blocks_publication_but_retains_complete_analysis(
 
     offline.dispatch = denied_auth
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert calls == ["auth"]
     assert data["retrieval_complete"] is True
     assert data["retrieval_status"] == "complete"
@@ -662,7 +736,8 @@ def test_complete_empty_range_does_not_block_nonempty_sibling_publication(
     """Eligibility applies to complete retrieval and total rows, not rows in every chunk."""
     activity_upstream.pages = [http_response({"files": []}), http_response({"files": [{"path": PATH, "size": 0}]})]
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    data = request_activity_report(offline, end_date="2026-01-08", publish_datasources=True)
+    data = request_activity_report(offline, end_date="2026-01-08", publish_datasources=True,
+                                   acknowledge_replacement=True)
     assert data["retrieval_complete"] is True
     assert [state["complete"] for state in data["retrieval_ranges"]] == [True, True]
     assert data["publication_status"] == "succeeded"
@@ -701,7 +776,7 @@ def test_attempted_stage_failure_retains_complete_rows_and_exports_without_retry
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
     monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
     monkeypatch.setattr(offline.app, "publish_hyper_file", publication)
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert calls == (["extraction"] if stage == "extraction" else ["extraction", "publication"])
     assert data["retrieval_complete"] is True
     assert data["retrieval_ranges"][0]["warnings"] == []
@@ -722,7 +797,7 @@ def test_native_unavailable_is_blocked_with_reason(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, unsafe_effects: list[str],
 ) -> None:
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
-    data = request_activity_report(offline, publish_datasources=True)
+    data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert data["retrieval_complete"] is True
     assert data["publication_status"] == "blocked"
     assert "tableauhyperapi" in data["publication_message"]
@@ -735,7 +810,8 @@ def test_early_empty_analysis_has_consistent_outcome_keys(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, publish: bool,
 ) -> None:
     activity_upstream.pages = [http_response({"files": []})]
-    data = request_activity_report(offline, publish_datasources=publish)
+    acknowledgement = {"acknowledge_replacement": True} if publish else {}
+    data = request_activity_report(offline, publish_datasources=publish, **acknowledgement)
     assert data["retrieval_complete"] is True
     assert data["publication_status"] == ("blocked" if publish else "not_requested")
     assert data.get("publication_message") == (
