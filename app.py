@@ -3938,30 +3938,49 @@ def tcm_activity_logs():
         # Combine all logs
         combined_logs = ''.join(all_logs)
         results.append({'success': True, 'message': f'✅ Downloaded {downloaded_count}/{len(files_with_urls)} log file(s)'})
-        retrieval_complete = bool(retrieval_ranges) and all(state['complete'] for state in retrieval_ranges)
         
         # Step 6: Analyze the logs to extract subscription data
         results.append({'success': True, 'message': '\n📊 Analyzing subscription changes...'})
         
         # Parse all logs to extract subscription events
         subscription_events = []
+        scalar_fields = (
+            'eventType', 'eventId', 'eventTime', 'timestamp', 'createdAt', 'time',
+            'actorUserLuid', 'scopedMetricId', 'subscriptionOperation',
+            'subscriberUserLuid', 'targetUserLuid', 'metricName', 'definitionName',
+            'definitionId', 'action', 'dataSourceId', 'subpage', 'embeddingWebComponent'
+        )
         for downloaded_log in downloaded_logs:
-            log_entry = downloaded_log['content']
-            if not log_entry.strip() or log_entry.startswith('=') or log_entry.startswith('LOG FILE:'):
-                continue
-            
-            # Each log line should be JSON
-            try:
-                lines = log_entry.strip().split('\n')
-                for line in lines:
-                    if line.strip() and not line.startswith('=') and not line.startswith('LOG FILE:'):
-                        try:
-                            event = json.loads(line.strip())
-                            subscription_events.append(event)
-                        except json.JSONDecodeError:
-                            continue
-            except Exception:
-                continue
+            path = downloaded_log['path']
+            for line_number, line in enumerate(downloaded_log['content'].split('\n'), 1):
+                if not line.strip():
+                    continue
+                location = f'{path}, line {line_number}'
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    mark_paths_incomplete([path], f'{location}: invalid JSON')
+                    continue
+                if not isinstance(event, dict):
+                    mark_paths_incomplete([path], f'{location}: expected JSON object')
+                    continue
+                invalid_fields = [name for name in scalar_fields
+                                  if isinstance(event.get(name), (dict, list))]
+                if invalid_fields:
+                    for name in invalid_fields:
+                        mark_paths_incomplete([path], f'{location}: invalid scalar field {name}')
+                    continue
+                if event.get('eventType') != event_type:
+                    mark_paths_incomplete([path], f'{location}: missing or conflicting eventType')
+                    continue
+                # Normalize before fallback so false and zero remain available source values.
+                for name in scalar_fields:
+                    value = event.get(name)
+                    event[name] = ('' if value is None else value if isinstance(value, str)
+                                   else json.dumps(value))
+                subscription_events.append(event)
+
+        retrieval_complete = bool(retrieval_ranges) and all(state['complete'] for state in retrieval_ranges)
         
         results.append({'success': True, 'message': f'  Found {len(subscription_events)} subscription events'})
         
@@ -3996,18 +4015,17 @@ def tcm_activity_logs():
             # Get subscriber user ID (may be different from actor in admin scenarios)
             subscriber_luid = event.get('subscriberUserLuid') or event.get('targetUserLuid') or actor_luid
             
-            if not actor_luid or not metric_id:
-                continue
-            
-            user_luids.add(actor_luid)
+            if actor_luid:
+                user_luids.add(actor_luid)
             if subscriber_luid:
                 user_luids.add(subscriber_luid)
-            metric_ids.add(metric_id)
+            if metric_id:
+                metric_ids.add(metric_id)
             
             # Store event for CSV output
             enriched_events.append({
                 'event_time': event_time,
-                'event_type': event_type,  # metric_subscription_change
+                'event_type': event['eventType'],
                 'subscription_operation': operation,
                 'subscriber_user_id': subscriber_luid,
                 'subscriber_user_name': '',  # Will be filled after name lookup
