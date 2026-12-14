@@ -1686,9 +1686,11 @@ def tcm_get_activity_log_paths(tcm_uri, session_token, tenant_id, site_id, start
                 if not isinstance(path, str) or not path.strip():
                     warnings.append(f'Invalid file path entry on page {page_count}')
                     continue
-                if not event_type or f'/eventType={event_type}/' in path:
-                    if path not in all_file_paths:
-                        all_file_paths.append(path)
+                if event_type and f'/eventType={event_type}/' not in path:
+                    warnings.append(f'Unexpected file path for event type {event_type} on page {page_count}')
+                    continue
+                if path not in all_file_paths:
+                    all_file_paths.append(path)
             
             # Check for pagination token
             page_token = response_data.get('pageToken')
