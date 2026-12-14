@@ -2304,8 +2304,14 @@
             const resultsDiv = document.getElementById('copyResults');
             
             const incomplete = result.retrieval_complete === false;
+            const publicationMessages = {
+                succeeded: 'Activity logs analyzed and datasource published successfully.',
+                blocked: 'Activity logs analyzed; datasource publication was blocked.',
+                failed: 'Activity logs analyzed; datasource publication failed.'
+            };
             progressDiv.textContent = incomplete
-                ? '⚠️ Incomplete retrieval — recovered events only.' : completionMessage;
+                ? '⚠️ Incomplete retrieval — recovered events only.'
+                : publicationMessages[result.publication_status] || completionMessage;
             window.tcmEventsData = result.events_data || [];
 
             // Progress messages can repeat untrusted upstream warning text.
@@ -2414,6 +2420,10 @@
             const publication = document.createElement('div');
             publication.id = 'tcmPublicationStatus';
             publication.className = 'result-item tcm-status';
+            if (result.publication_status === 'failed') {
+                publication.classList.add('tcm-warning');
+                publication.setAttribute('role', 'alert');
+            }
             publication.textContent = 'Publication: ' + result.publication_status
                 + (result.publication_message ? '\n' + result.publication_message : '');
             resultsDiv.prepend(publication);
@@ -3007,7 +3017,9 @@
                 if (result.success) {
                     showTCMResults(result, '✅ Activity logs analyzed successfully!');
                 } else {
-                    showError(result.error || 'Unknown error occurred', '❌ TCM activity log retrieval failed', result);
+                    const failureMessage = response.status === 400
+                        ? 'TCM request validation failed' : '❌ TCM activity log retrieval failed';
+                    showError(result.error || 'Unknown error occurred', failureMessage, result);
                 }
             } catch (error) {
                 console.error('Error:', error);

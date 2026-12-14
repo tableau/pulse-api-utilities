@@ -114,10 +114,16 @@ Publishing callers of `POST /tcm-activity-logs` must now send
 HTTP 400 before external calls. Nonpublishing requests need no acknowledgement.
 The browser asks for confirmation of the target and scope before sending this flag;
 cancellation sends no request and preserves previous results.
+For the default date range, confirmation names the submitted Last 7 Days rule;
+the server resolves its exact timestamps when the request is processed. Custom
+date endpoints are shown as entered. This preserves server-calculated defaults
+rather than introducing browser-calculated timestamps.
 
 This flag is explicit opt-in to replacement, not authentication or proof that a
 human saw the confirmation. It cannot override complete/nonempty retrieval checks.
 Retrieval and publication outcomes remain separate, and output failures retain
-recovered rows/downloads. Publication is not retried automatically; a timeout can
-leave the remote outcome unknown and must be verified before retrying. These web
+recovered rows/downloads. Publication is not retried automatically; any attempted
+remote publication failure can leave the remote outcome unknown and must be
+verified before retrying. Extraction failures do not imply an unknown remote
+outcome because no publication was attempted. These web
 guards do not apply to the separate `tcm_activity_cli.py` utility.
