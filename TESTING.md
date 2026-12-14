@@ -68,12 +68,21 @@ previous artifacts.
 - [TCM extraction](tests/test_tcm_extraction.py): logical `text` descriptors become
   native column types inside the existing helper, using controlled native doubles;
   unavailable types and conversion failures do not start Hyper.
+- [TCM completeness](tests/test_tcm_completeness.py): pagination, date chunks,
+  downloads, record validation, and Enrichment failures through the real Flask route.
+  Partial results report retrieval completeness and publication status; incomplete
+  or empty results cannot reach Hyper file creation or publication.
+- [Connected TCM browser tests](tests/test_tcm_browser.py): submit the real TCM form
+  to the test-owned Flask server and check warnings, publication status, retained
+  Activity Events, literal text rendering, and downloaded report contents.
 - [Browser smoke](tests/test_browser_smoke.py): real page, utility forms and Back
   navigation, local API connection check, and blocked synthetic external fetch.
 - [Offline guards](tests/test_offline_guards.py): network/process/native/write
   canaries and loopback server handling of idle connections.
 - [Fixture harness](tests/conftest.py): guard lifecycle, controlled upstream
   responses, temporary output containment, local server, browser routing, and traces.
+- [Shared TCM support](tests/tcm_test_support.py): synthetic upstream responses and
+  inputs used by backend and connected browser tests.
 
 Keep upstream responses controlled and credentials/data synthetic. Keep application
 outputs in test-owned temporary directories; deny native extraction and publication
@@ -81,6 +90,9 @@ except explicit controlled doubles. Do not connect tests to real services or sub
 unrelated utility forms. Unexpected effects must fail even when application code
 catches the error. Only the test-owned loopback endpoint and installed Playwright
 driver are allowed for their respective network/process boundaries.
+Browser routing permits only the local home/connection-check GETs and the exact
+local `POST /tcm-activity-logs`. The latter exercises real backend processing with
+synthetic upstream responses; it does not permit external service access.
 
 The TCM route reads Flask config `TCM_EXPORT_DIRECTORY` once per export request;
 when unset it still writes beside `app.py`. The fixture overrides this config with

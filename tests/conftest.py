@@ -25,6 +25,8 @@ from pytest_playwright.pytest_playwright import ArtifactsRecorder
 from requests import PreparedRequest, Response
 from werkzeug.serving import BaseWSGIServer, make_server
 
+from tcm_test_support import ActivityUpstream, install_activity_upstream
+
 
 @dataclass
 class OfflineSafety:
@@ -48,6 +50,12 @@ class OfflineSafety:
 
 SocketAddress = str | bytes | tuple[str, int] | tuple[str, int, int, int]
 ConnectionResult = TypeVar("ConnectionResult", int, None)
+
+
+@pytest.fixture
+def activity_upstream(offline: OfflineSafety) -> ActivityUpstream:
+    """Provide synthetic TCM and Tableau responses for backend and browser tests."""
+    return install_activity_upstream(offline)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -257,15 +265,16 @@ def offline_page(
     new_context: CreateContextCallback, live_server: str, offline: OfflineSafety,
     request: pytest.FixtureRequest,
 ) -> Iterator[tuple[Page, list[str]]]:
-    """Yield a page and denial ledger allowing only the local home and hello GETs."""
+    """Yield a page allowing only home/hello GETs and the exact TCM analysis POST."""
     context = new_context(service_workers="block")
     blocked: list[str] = []
 
     def route_request(route: Route) -> None:
-        """Enforce the browser GET allowlist without following redirects."""
+        """Enforce the browser endpoint allowlist without following redirects."""
         browser_request: BrowserRequest = route.request
-        if browser_request.method != "GET" or browser_request.url not in {
-            f"{live_server}/", f"{live_server}/api/hello",
+        if (browser_request.method, browser_request.url) not in {
+            ("GET", f"{live_server}/"), ("GET", f"{live_server}/api/hello"),
+            ("POST", f"{live_server}/tcm-activity-logs"),
         }:
             blocked.append(f"{browser_request.method} {browser_request.url}")
             route.abort("blockedbyclient")

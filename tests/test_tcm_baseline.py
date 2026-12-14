@@ -83,7 +83,7 @@ def upstream(offline: OfflineSafety) -> list[requests.PreparedRequest]:
                 "startTime": ["2026-01-02T00:00:00"], "endTime": ["2026-01-02T23:59:59"],
                 "eventType": ["metric_subscription_change"],
             }:
-                return response({"filePaths": [log_path]})
+                return response({"files": [{"path": log_path, "size": 0}]})
             if request.method == "POST" and not query:
                 assert json.loads(cast(str | bytes, request.body)) == {
                     "tenantId": "tenant", "files": [log_path],
