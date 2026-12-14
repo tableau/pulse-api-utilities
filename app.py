@@ -1648,7 +1648,7 @@ def tcm_get_activity_log_paths(tcm_uri, session_token, tenant_id, site_id, start
                 url += f"&eventType={quote(event_type, safe='')}"
             
             if page_token:
-                # Encode the opaque token so '+' and '&' remain part of its value.
+                # URL-encode the pagination token so '+' and '&' remain part of its value.
                 url += f"&pageToken={quote(page_token, safe='')}"
             
             print(f"DEBUG: Getting activity log paths (page {page_count})")
@@ -1674,16 +1674,15 @@ def tcm_get_activity_log_paths(tcm_uri, session_token, tenant_id, site_id, start
                 warnings.append(f'Invalid response object on page {page_count}')
                 break
 
-            path_key = next((key for key in ('filePaths', 'files', 'paths') if key in response_data), None)
-            if path_key is None or not isinstance(response_data[path_key], list):
+            file_paths = response_data.get('files')
+            if not isinstance(file_paths, list):
                 warnings.append(f'Missing or invalid file path collection on page {page_count}')
                 break
-            file_paths = response_data[path_key]
             
             print(f"DEBUG: Raw file paths on page {page_count}: {len(file_paths)}")
             
             for fp in file_paths:
-                path = (fp.get('path') or fp.get('file') or fp.get('filePath')) if isinstance(fp, dict) else fp
+                path = fp.get('path') if isinstance(fp, dict) else None
                 if not isinstance(path, str) or not path.strip():
                     warnings.append(f'Invalid file path entry on page {page_count}')
                     continue
@@ -3826,8 +3825,11 @@ def tcm_activity_logs():
                 path_ranges.setdefault(path, []).append(range_state)
             results.append({'success': True, 'message': f'  ✅ Found {len(range_file_paths)} file(s) for this range'})
 
+        def ranges_complete(ranges):
+            return bool(ranges) and all(state['complete'] for state in ranges)
+
         all_file_paths = list(path_ranges)
-        retrieval_complete = bool(retrieval_ranges) and all(state['complete'] for state in retrieval_ranges)
+        retrieval_complete = ranges_complete(retrieval_ranges)
         
         print(f"\nDEBUG: Total file paths collected across all ranges: {len(all_file_paths)}")
         if all_file_paths:
@@ -3994,7 +3996,7 @@ def tcm_activity_logs():
                                    else json.dumps(value))
                 subscription_events.append(event)
 
-        retrieval_complete = bool(retrieval_ranges) and all(state['complete'] for state in retrieval_ranges)
+        retrieval_complete = ranges_complete(retrieval_ranges)
         
         results.append({'success': True, 'message': f'  Found {len(subscription_events)} subscription events'})
         
