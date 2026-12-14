@@ -155,6 +155,116 @@ def assert_incomplete_analysis(data: dict[str, Any], rows: int, effects: list[st
     assert any(state["warnings"] for state in data["retrieval_ranges"])
 
 
+def subscription_record(**fields: Any) -> dict[str, Any]:
+    """Build a valid subscription with explicit overrides for parsing cases."""
+    return {"eventType": EVENT_TYPE, "eventTime": "2026-01-01T01:00:00Z",
+            "actorUserLuid": "actor", "scopedMetricId": "metric",
+            "subscriptionOperation": "subscribe", **fields}
+
+
+def exported_rows(offline: OfflineSafety, data: dict[str, Any]) -> list[list[str]]:
+    """Read the actual tab-delimited export without duplicating application mapping."""
+    with (offline.output / data["csv_file"]).open(newline="") as export:
+        return list(csv.reader(export, delimiter="\t"))
+
+
+@pytest.mark.parametrize("invalid, field_name", [
+    ('{"private-marker":', "JSON"), ("null", "object"), ("[]", "object"),
+    ("42", "object"), ('"private-marker"', "object"),
+    (json.dumps(subscription_record(eventType=None)), "eventType"),
+    (json.dumps({"actorUserLuid": "private-marker"}), "eventType"),
+    (json.dumps(subscription_record(eventType="access_pulse_homepage")), "eventType"),
+], ids=["invalid-json", "null", "list", "number", "string", "null-type",
+        "missing-type", "conflicting-type"])
+def test_malformed_records_retain_siblings_and_taint_only_file_owners(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str], invalid: str, field_name: str,
+) -> None:
+    """Shared-file parsing failures retain valid exports and block every unsafe effect."""
+    activity_upstream.pages = [response({"filePaths": [PATH]}),
+                               response({"filePaths": [PATH]}),
+                               response({"filePaths": [OTHER_PATH]})]
+    activity_upstream.download_responses["/0"] = response(
+        "\n" + invalid + "\n" + json.dumps(subscription_record()) + "\n", raw=True,
+    )
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, end_date="2026-01-15", publish_datasources=True)
+    assert_incomplete_analysis(data, 2, unsafe_effects)
+    assert [state["complete"] for state in data["retrieval_ranges"]] == [False, False, True]
+    for state in data["retrieval_ranges"][:2]:
+        warnings = " ".join(state["warnings"])
+        assert PATH in warnings and "line 2" in warnings and field_name in warnings
+        assert "private-marker" not in warnings
+    assert data["retrieval_ranges"][2]["warnings"] == []
+    assert exported_rows(offline, data)[1:] == [
+        ["2026-01-01T01:00:00Z", EVENT_TYPE, "subscribe", "actor", "", "metric",
+         "Synthetic metric", "actor", ""],
+    ] * 2
+
+
+@pytest.mark.parametrize("field_name", [
+    "eventType", "eventId", "eventTime", "timestamp", "createdAt", "time",
+    "actorUserLuid", "scopedMetricId", "subscriptionOperation", "subscriberUserLuid",
+    "targetUserLuid", "metricName", "definitionName", "definitionId", "action",
+    "dataSourceId", "subpage", "embeddingWebComponent",
+])
+@pytest.mark.parametrize("invalid", [{}, ["private-marker"]], ids=["object", "list"])
+def test_structured_scalar_fields_are_rejected_before_fallback(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str], field_name: str, invalid: Any,
+) -> None:
+    """Even empty structures and unused fallback aliases invalidate a source record."""
+    activity_upstream.pages = [response({"filePaths": [PATH]})]
+    event = subscription_record(timestamp="fallback-time", targetUserLuid="target")
+    event[field_name] = invalid
+    activity_upstream.download_responses["/0"] = response(json.dumps(event), raw=True)
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, publish_datasources=True)
+    assert_incomplete_analysis(data, 0, unsafe_effects)
+    warnings = " ".join(data["retrieval_ranges"][0]["warnings"])
+    assert PATH in warnings and "line 1" in warnings and field_name in warnings
+    assert "private-marker" not in warnings
+    assert len(exported_rows(offline, data)) == 1
+
+
+@pytest.mark.parametrize("fields, expected", [
+    ({"eventType": EVENT_TYPE}, ["", EVENT_TYPE, "", "", "", "", "", "", ""]),
+    ({"eventType": EVENT_TYPE, "eventTime": None, "actorUserLuid": None,
+      "scopedMetricId": None, "subscriptionOperation": None, "eventId": None,
+      "subscriberUserLuid": None}, ["", EVENT_TYPE, "", "", "", "", "", "", ""]),
+    ({"eventType": EVENT_TYPE, "actorUserLuid": "actor", "initiatingUserLuid": "not-actor",
+      "targetUserLuid": "target", "timestamp": "alias-time"},
+     ["alias-time", EVENT_TYPE, "", "target", "", "", "", "actor", ""]),
+    ({"eventType": EVENT_TYPE, "actorUserLuid": "actor", "createdAt": "created-time"},
+     ["created-time", EVENT_TYPE, "", "actor", "", "", "", "actor", ""]),
+    ({"eventType": EVENT_TYPE, "time": "last-time", "actorUserLuid": "actor",
+      "subscriberUserLuid": "subscriber", "targetUserLuid": "target"},
+     ["last-time", EVENT_TYPE, "", "subscriber", "", "", "", "actor", ""]),
+    ({"eventType": EVENT_TYPE, "eventTime": 0, "actorUserLuid": False,
+      "subscriberUserLuid": 123, "subscriptionOperation": True, "eventId": False},
+     ["0", EVENT_TYPE, "true", "123", "", "", "", "false", ""]),
+])
+def test_sparse_and_scalar_records_preserve_explicit_nine_column_values(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream,
+    fields: dict[str, Any], expected: list[str],
+) -> None:
+    """Missing associations are valid; blank lines and scalar normalization lose no rows."""
+    activity_upstream.pages = [response({"filePaths": [PATH]})]
+    activity_upstream.download_responses["/0"] = response(
+        "\n \t\n" + json.dumps(fields) + "\n\n", raw=True,
+    )
+    data = analyze(offline)
+    assert data["retrieval_complete"] is True
+    assert data["retrieval_ranges"][0]["warnings"] == []
+    assert len(data["events_data"]) == 1
+    assert data["events_data"][0] == dict(zip([
+        "event_time", "event_type", "subscription_operation", "subscriber_user_id",
+        "subscriber_user_name", "metric_id", "metric_name", "initiating_user_id",
+        "initiating_user_name",
+    ], expected))
+    assert exported_rows(offline, data)[1:] == [expected]
+
+
 @pytest.mark.parametrize("entries", [
     [{"path": OTHER_PATH, "url": "https://download.invalid/other"}],
     [{"path": OTHER_PATH, "url": "https://download.invalid/other"}, {"path": PATH}],
