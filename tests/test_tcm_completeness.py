@@ -421,6 +421,37 @@ def test_later_page_failure_retains_rows_and_blocks_unsafe_effects(
     assert '"scopedMetricId": "metric"' in (offline.output / data["output_file"]).read_text()
 
 
+@pytest.mark.parametrize("unexpected_path", [
+    "/synthetic/unexpected-part.json",
+    "/synthetic/eventType=access_pulse_homepage/part.json",
+], ids=["unclassified", "nonmatching-type"])
+@pytest.mark.parametrize("later_page", [False, True], ids=["single-page", "later-page"])
+def test_unexpected_path_retains_siblings_and_blocks_replacement(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str], unexpected_path: str, later_page: bool,
+) -> None:
+    """Unexpected paths taint the range even after later valid pages are recovered."""
+    first_page: dict[str, Any] = {"filePaths": [PATH, unexpected_path]}
+    if later_page:
+        first_page["pageToken"] = TOKEN
+    activity_upstream.pages = [response(first_page)]
+    if later_page:
+        activity_upstream.pages.append(response({"filePaths": [OTHER_PATH]}))
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = analyze(offline, publish_datasources=True)
+    expected_paths = [PATH, OTHER_PATH] if later_page else [PATH]
+    assert activity_upstream.requested_paths == expected_paths
+    assert len(activity_upstream.queries) == (2 if later_page else 1)
+    assert activity_upstream.pages == []
+    assert_incomplete_analysis(data, len(expected_paths), unsafe_effects)
+    state = data["retrieval_ranges"][0]
+    assert state["complete"] is False
+    assert any("path" in warning.lower() and "page 1" in warning.lower()
+               for warning in state["warnings"])
+    assert all(row["subscription_operation"] == "subscribe" for row in data["events_data"])
+    assert len(exported_rows(offline, data)) == len(expected_paths) + 1
+
+
 @pytest.mark.parametrize("body", [
     {}, {"files": None}, {"paths": {}}, {"filePaths": [42]},
     {"filePaths": [""]}, {"filePaths": [{"unexpected": PATH}]},
