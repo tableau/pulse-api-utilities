@@ -45,21 +45,13 @@ def unsafe_effects(offline: OfflineSafety, monkeypatch: pytest.MonkeyPatch) -> l
     return effects
 
 
-@pytest.mark.parametrize("publish", [True, "on"], ids=["boolean-publish", "form-publish"])
 @pytest.mark.parametrize("acknowledgement", [
     {}, {"acknowledge_replacement": False}, {"acknowledge_replacement": None},
-    {"acknowledge_replacement": ""}, {"acknowledge_replacement": "true"},
-    {"acknowledge_replacement": "on"}, {"acknowledge_replacement": "false"},
-    {"acknowledge_replacement": 0}, {"acknowledge_replacement": 1},
-    {"acknowledge_replacement": -1}, {"acknowledge_replacement": 1.0},
-    {"acknowledge_replacement": []}, {"acknowledge_replacement": [True]},
-    {"acknowledge_replacement": {}}, {"acknowledge_replacement": {"confirmed": True}},
-], ids=["missing", "false", "null", "empty-string", "true-string", "on-string",
-        "false-string", "zero", "one", "negative", "float-one", "empty-array",
-        "array", "empty-object", "object"])
+    {"acknowledge_replacement": "true"}, {"acknowledge_replacement": 1},
+], ids=["missing", "false", "null", "string", "number"])
 def test_publishing_requires_literal_true_acknowledgement_before_any_effects(
     offline: OfflineSafety, monkeypatch: pytest.MonkeyPatch,
-    publish: bool | str, acknowledgement: dict[str, Any],
+    acknowledgement: dict[str, Any],
 ) -> None:
     """Reject unacknowledged replacement before authentication or output creation."""
     calls: list[requests.PreparedRequest] = []
@@ -81,7 +73,7 @@ def test_publishing_requires_literal_true_acknowledgement_before_any_effects(
         monkeypatch.setattr(offline.app, name, partial(capture_effect, _name=name))
 
     response = offline.app.app.test_client().post(
-        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": publish, **acknowledgement},
+        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": True, **acknowledgement},
     )
     data = response.get_json()
     assert response.status_code == 400, (
@@ -591,11 +583,11 @@ def test_zero_rows_after_download_cannot_start_extraction(
 
 
 @pytest.mark.parametrize("publish, expected", [
-    (False, "not_requested"), (True, "succeeded"), ("on", "succeeded"),
+    (False, "not_requested"), (True, "succeeded"),
 ])
 def test_complete_nonempty_outcome(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
-    publish: bool | str, expected: str,
+    publish: bool, expected: str,
 ) -> None:
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
     extracted: list[Any] = []

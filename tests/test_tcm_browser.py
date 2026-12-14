@@ -48,6 +48,7 @@ def submit(page: Page, live_server: str) -> dict[str, Any]:
 
 
 def publishing_target(page: Page) -> None:
+    """Enable publishing with synthetic target values that exercise normalization."""
     page.locator("#tcm_publish_datasources").check()
     page.locator("#tcm_tableau_server").fill("https://tableau.invalid///")
     page.locator("#tcm_project_name").fill("  Synthetic project  ")
@@ -55,6 +56,7 @@ def publishing_target(page: Page) -> None:
 
 
 def download_rows(page: Page) -> list[list[str]]:
+    """Download the browser export and parse its tab-delimited rows."""
     with page.expect_download() as pending:
         page.get_by_role("button", name="📥 Download CSV", exact=True).click()
     assert pending.value.failure() is None
@@ -66,6 +68,7 @@ def test_cancel_replacement_preserves_previous_results_without_side_effects(
     offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
     activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Cancel replacement without submitting or losing previous rows and downloads."""
     page, _ = offline_page
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
     open_form(page, live_server)
@@ -81,6 +84,7 @@ def test_cancel_replacement_preserves_previous_results_without_side_effects(
     assert dispatch is not None
 
     def record_upstream(request: requests.PreparedRequest) -> requests.Response | None:
+        """Record upstream calls while preserving the synthetic response dispatcher."""
         upstream_calls.append(f"{request.method} {request.url}")
         return dispatch(request)
 
@@ -90,6 +94,7 @@ def test_cancel_replacement_preserves_previous_results_without_side_effects(
     dialogs: list[str] = []
 
     def cancel(dialog: Dialog) -> None:
+        """Capture and dismiss the native replacement confirmation."""
         assert dialog.type == "confirm"
         dialogs.append(dialog.message)
         dialog.dismiss()
@@ -111,6 +116,7 @@ def test_accept_replacement_confirms_submitted_target_and_date_scope(
     offline_page: tuple[Page, list[str]], live_server: str,
     activity_upstream: ActivityUpstream, date_range: str,
 ) -> None:
+    """Confirm the exact replacement target and scope before sending boolean opt-in."""
     page, _ = offline_page
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]}),
                                http_response({"files": []})]
@@ -123,6 +129,7 @@ def test_accept_replacement_confirms_submitted_target_and_date_scope(
     dialogs: list[str] = []
 
     def accept(dialog: Dialog) -> None:
+        """Capture and accept the native replacement confirmation."""
         assert dialog.type == "confirm"
         dialogs.append(dialog.message)
         dialog.accept()
@@ -174,18 +181,21 @@ def test_acknowledged_publication_retains_retrieval_and_download(
     offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
     activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch, outcome: str,
 ) -> None:
+    """Keep retrieved rows downloadable across publication outcomes without retries."""
     page, _ = offline_page
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
     extracted: list[tuple[Any, ...]] = []
     published: list[tuple[Any, ...]] = []
 
     def extraction(*args: Any) -> dict[str, Any]:
+        """Capture extraction inputs and simulate success or failure without Hyper."""
         extracted.append(args)
         if outcome == "extraction_failure":
             return {"success": False, "error": "synthetic extraction failure"}
         return {"success": True, "row_count": len(args[0])}
 
     def publication(*args: Any) -> dict[str, Any]:
+        """Capture publication inputs and simulate the selected remote outcome."""
         published.append(args)
         if outcome == "timeout":
             raise requests.Timeout("synthetic publication timeout")
@@ -239,6 +249,7 @@ def test_rejected_acknowledgement_clears_stale_results_and_shows_real_400(
     offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
     activity_upstream: ActivityUpstream,
 ) -> None:
+    """Show backend acknowledgement rejection without stale results or downloads."""
     page, _ = offline_page
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
     open_form(page, live_server)
