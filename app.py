@@ -3716,6 +3716,41 @@ def parse_tcm_subscription_file(content, path, event_type):
     return events, warnings
 
 
+def build_tcm_subscription_rows(normalized_events):
+    """Build nine-column rows and lookup ID sets from already-normalized events."""
+    user_luids = set()
+    metric_ids = set()
+    enriched_events = []
+
+    for event in normalized_events:
+        actor_luid = event.get('actorUserLuid')
+        metric_id = event.get('scopedMetricId')
+        operation = event.get('subscriptionOperation', '')
+        event_time = (event.get('eventTime') or event.get('timestamp') or
+                     event.get('createdAt') or event.get('time') or '')
+        subscriber_luid = event.get('subscriberUserLuid') or event.get('targetUserLuid') or actor_luid
+
+        if actor_luid:
+            user_luids.add(actor_luid)
+        if subscriber_luid:
+            user_luids.add(subscriber_luid)
+        if metric_id:
+            metric_ids.add(metric_id)
+
+        enriched_events.append({
+            'event_time': event_time,
+            'event_type': event['eventType'],
+            'subscription_operation': operation,
+            'subscriber_user_id': subscriber_luid,
+            'subscriber_user_name': '',
+            'metric_id': metric_id,
+            'metric_name': '',
+            'initiating_user_id': actor_luid,
+            'initiating_user_name': ''
+        })
+    return enriched_events, user_luids, metric_ids
+
+
 @app.route('/tcm-activity-logs', methods=['POST'])
 def tcm_activity_logs():
     """Fetch Tableau Cloud Manager activity logs for a site"""
@@ -4037,43 +4072,7 @@ def tcm_activity_logs():
                 print(f"DEBUG: First log entry (first 500 chars):")
                 print(all_logs[0][:500])
         
-        # Extract unique user LUIDs and metric IDs
-        user_luids = set()
-        metric_ids = set()
-        
-        # Store enriched events for CSV output
-        enriched_events = []
-        
-        for event in subscription_events:
-            # Extract fields from TCM activity log format
-            actor_luid = event.get('actorUserLuid')
-            metric_id = event.get('scopedMetricId')
-            operation = event.get('subscriptionOperation', '')
-            # Get event time - try common field names
-            event_time = (event.get('eventTime') or event.get('timestamp') or 
-                         event.get('createdAt') or event.get('time') or '')
-            # Get subscriber user ID (may be different from actor in admin scenarios)
-            subscriber_luid = event.get('subscriberUserLuid') or event.get('targetUserLuid') or actor_luid
-            
-            if actor_luid:
-                user_luids.add(actor_luid)
-            if subscriber_luid:
-                user_luids.add(subscriber_luid)
-            if metric_id:
-                metric_ids.add(metric_id)
-            
-            # Store event for CSV output
-            enriched_events.append({
-                'event_time': event_time,
-                'event_type': event['eventType'],
-                'subscription_operation': operation,
-                'subscriber_user_id': subscriber_luid,
-                'subscriber_user_name': '',  # Will be filled after name lookup
-                'metric_id': metric_id,
-                'metric_name': '',  # Will be filled after name lookup
-                'initiating_user_id': actor_luid,
-                'initiating_user_name': ''  # Will be filled after name lookup
-            })
+        enriched_events, user_luids, metric_ids = build_tcm_subscription_rows(subscription_events)
         
         results.append({'success': True, 'message': f'  Unique users: {len(user_luids)}'})
         results.append({'success': True, 'message': f'  Unique metrics: {len(metric_ids)}'})
