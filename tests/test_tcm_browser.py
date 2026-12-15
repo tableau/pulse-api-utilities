@@ -20,6 +20,49 @@ from tcm_test_support import (
 pytestmark = pytest.mark.browser
 
 
+TABLE_HEADERS = [
+    "Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
+    "Subscriber User Name", "Metric ID", "Metric Name", "Initiating User ID",
+    "Initiating User Name", "Event ID", "Action", "Definition ID", "Definition Name",
+    "Datasource ID", "Subpage", "Embedding Web Component",
+]
+DOWNLOAD_HEADERS = [*TABLE_HEADERS[:4], "Subscriber User Name or email", *TABLE_HEADERS[5:]]
+EVENT_FIELDS = [
+    "event_time", "event_type", "subscription_operation", "subscriber_user_id",
+    "subscriber_user_name", "metric_id", "metric_name", "initiating_user_id",
+    "initiating_user_name", "event_id", "action", "definition_id", "definition_name",
+    "datasource_id", "subpage", "embedding_web_component",
+]
+
+
+@pytest.fixture
+def captured_extraction(
+    offline: OfflineSafety, monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[Any, ...]]:
+    """Capture the native boundary without creating or publishing a Hyper file."""
+    captured: list[tuple[Any, ...]] = []
+
+    def extraction(*args: Any) -> dict[str, Any]:
+        captured.append(args)
+        return {"success": True, "row_count": len(args[0])}
+
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
+    return captured
+
+
+def browser_export(page: Page) -> list[list[str]]:
+    """Parse the actual browser-generated tab-delimited download."""
+    with page.expect_download() as pending:
+        page.get_by_role("button", name="📥 Download CSV", exact=True).click()
+    download = pending.value
+    assert download.failure() is None
+    assert download.suggested_filename.startswith("tcm_subscription_events_")
+    assert download.suggested_filename.endswith(".csv")
+    with Path(download.path()).open(newline="", encoding="utf-8") as exported:
+        return list(csv.reader(exported, delimiter="\t"))
+
+
 def open_form(page: Page, live_server: str) -> None:
     """Fill the real form with synthetic credentials and an explicit date range."""
     page.goto(live_server)
@@ -49,7 +92,7 @@ def test_partial_retrieval_warns_and_downloads_recovered_rows(
     offline_page: tuple[Page, list[str]], live_server: str,
     activity_upstream: ActivityUpstream, failure: str,
 ) -> None:
-    """Real partial responses retain the nine-column table and browser download."""
+    """Real partial responses retain the expanded table and browser download."""
     page, _ = offline_page
     if failure == "pagination":
         activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}], "pageToken": TOKEN}),
@@ -75,7 +118,7 @@ def test_partial_retrieval_warns_and_downloads_recovered_rows(
     expect(page.locator("#tcmPublicationStatus")).to_contain_text(data["publication_message"])
     expect(page.locator("#eventsTable tbody tr")).to_have_count(1)
     expected = ["2026-01-01T01:00:00Z", EVENT_TYPE, "subscribe", "actor", "", "metric",
-                "Synthetic metric", "actor", ""]
+                "Synthetic metric", "actor", "", "", "", "", "", "", "", ""]
     assert page.locator("#eventsTable tbody tr td").all_text_contents() == expected
     with page.expect_download() as pending:
         page.get_by_role("button", name="📥 Download CSV", exact=True).click()
@@ -85,7 +128,9 @@ def test_partial_retrieval_warns_and_downloads_recovered_rows(
         rows = list(csv.reader(exported, delimiter="\t"))
     assert rows == [["Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
                      "Subscriber User Name or email", "Metric ID", "Metric Name",
-                     "Initiating User ID", "Initiating User Name"], expected]
+                     "Initiating User ID", "Initiating User Name", "Event ID", "Action",
+                     "Definition ID", "Definition Name", "Datasource ID", "Subpage",
+                     "Embedding Web Component"], expected]
     page.set_viewport_size({"width": 320, "height": 800})
     assert warning.evaluate("el => el.scrollWidth <= el.clientWidth")
 
@@ -154,7 +199,7 @@ def test_sparse_upstream_row_renders_literal_text_and_preserves_download(
     }), raw=True)
     open_form(page, live_server)
     data = submit(page, live_server)
-    expected = ["", EVENT_TYPE, marker, "", "", "", "", "", ""]
+    expected = ["", EVENT_TYPE, marker, "", "", "", "", "", "", "", "", "", "", "", "", ""]
     assert data["retrieval_complete"] is True
     assert data["events_data"][0]["subscription_operation"] == marker
     expect(page.locator("#eventsTable tbody tr")).to_have_count(1)
@@ -170,6 +215,107 @@ def test_sparse_upstream_row_renders_literal_text_and_preserves_download(
         rows = list(csv.reader(exported, delimiter="\t"))
     assert len(rows) == 2
     assert rows[1] == expected
+
+
+def test_expanded_table_fields_are_literal_and_match_outputs(
+    offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
+    activity_upstream: ActivityUpstream, captured_extraction: list[tuple[Any, ...]],
+) -> None:
+    """All appended values remain inert text across the connected workflow."""
+    page, _ = offline_page
+    marker = '<svg onload="window.expandedExecuted=true"></svg>'
+    values = [f"{label}: {marker}" for label in ["event", "action", "definition", "name",
+                                               "datasource", "subpage", "embedding"]]
+    activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
+    activity_upstream.download_responses["/0"] = http_response(json.dumps({
+        "eventType": EVENT_TYPE, "eventTime": "2026-01-01T01:00:00+00:00",
+        "subscriptionOperation": "subscribe", "actorUserLuid": "actor",
+        "initiatingUserLuid": "not-the-actor", "subscriberUserLuid": "subscriber",
+        "scopedMetricId": "metric", "metricName": "Recorded metric",
+        "eventId": values[0], "action": values[1], "definitionId": values[2],
+        "definitionName": values[3], "dataSourceId": values[4], "subpage": values[5],
+        "embeddingWebComponent": values[6],
+    }), raw=True)
+    open_form(page, live_server)
+    data = submit(page, live_server)
+    expected = ["2026-01-01T01:00:00+00:00", EVENT_TYPE, "subscribe", "subscriber", "",
+                "metric", "Recorded metric", "actor", "", *values]
+    assert page.locator("#eventsTable thead th").all_text_contents() == TABLE_HEADERS
+    expect(page.locator('#eventsTable thead th[scope="col"]')).to_have_count(7)
+    assert page.locator("#eventsTable tbody tr td").all_text_contents() == expected
+    expect(page.locator("#copyResults svg")).to_have_count(0)
+    assert page.evaluate("typeof window.expandedExecuted") == "undefined"
+    with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as exported:
+        server_rows = list(csv.reader(exported, delimiter="\t"))
+    assert server_rows == [DOWNLOAD_HEADERS, expected]
+    assert browser_export(page) == server_rows
+    rows, columns, path, table = captured_extraction[0]
+    assert len(captured_extraction) == 1
+    assert rows == [dict(zip(EVENT_FIELDS, expected))]
+    assert columns == [(header, "text", field) for header, field in zip(TABLE_HEADERS, EVENT_FIELDS)]
+    assert table == "Subscription_Events"
+    assert Path(path).parent == offline.output
+    assert data["published_datasources"] == []
+
+
+@pytest.mark.parametrize("value", ["left\tright", "left\nright", "left\rright",
+                                       "left\r\nright", '"left"right'])
+def test_browser_tsv_preserves_special_characters_in_legacy_and_new_fields(
+    offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
+    activity_upstream: ActivityUpstream, value: str,
+) -> None:
+    """Use independent literals as well as server parity to catch shared data loss."""
+    page, _ = offline_page
+    activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
+    activity_upstream.download_responses["/0"] = http_response(json.dumps({
+        "eventType": EVENT_TYPE, "subscriptionOperation": value, "metricName": value,
+        "eventId": value, "action": value, "definitionId": value, "definitionName": value,
+        "dataSourceId": value, "subpage": value, "embeddingWebComponent": value,
+    }), raw=True)
+    open_form(page, live_server)
+    data = submit(page, live_server)
+    expected = ["", EVENT_TYPE, value, "", "", "", value, "", "",
+                value, value, value, value, value, value, value]
+    with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as exported:
+        server_rows = list(csv.reader(exported, delimiter="\t"))
+    assert server_rows == [DOWNLOAD_HEADERS, expected]
+    assert browser_export(page) == [DOWNLOAD_HEADERS, expected]
+
+
+def test_unsorted_events_preview_100_but_export_and_extract_all_101(
+    offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
+    activity_upstream: ActivityUpstream, captured_extraction: list[tuple[Any, ...]],
+) -> None:
+    """Preserve source timestamps and stable ties without truncating full outputs."""
+    page, _ = offline_page
+    times = ["", "2026-01-01T00:50:00+00:00", "2026-01-01T00:50:00+00:00",
+             *[f"2026-01-01T00:{minute:02d}:00Z" for minute in range(49)],
+             *[f"2026-01-01T01:{minute:02d}:00Z" for minute in range(49)]]
+    events = [{"eventType": EVENT_TYPE, "eventId": f"event-{index}", "eventTime": time,
+               "action": None} for index, time in enumerate(times)]
+    del events[0]["eventTime"]
+    expected_source = [[time, EVENT_TYPE, "", "", "", "", "", "", "", f"event-{index}",
+                        "", "", "", "", "", ""] for index, time in enumerate(times)]
+    expected_sorted = [*reversed(expected_source[52:]), expected_source[1], expected_source[2],
+                       *reversed(expected_source[3:52]), expected_source[0]]
+    assert len(events) == len(expected_sorted) == 101
+    activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
+    activity_upstream.download_responses["/0"] = http_response(
+        "\n".join(json.dumps(event) for event in events), raw=True)
+    open_form(page, live_server)
+    data = submit(page, live_server)
+    expect(page.locator("#eventsTable tbody tr")).to_have_count(100)
+    assert page.locator("#eventsTable tbody tr").evaluate_all(
+        "rows => rows.map(row => Array.from(row.cells, cell => cell.textContent))"
+    ) == expected_sorted[:100]
+    expect(page.locator("#copyResults")).to_contain_text("Showing first 100 of 101 events")
+    with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as exported:
+        server_rows = list(csv.reader(exported, delimiter="\t"))
+    assert server_rows == [DOWNLOAD_HEADERS, *expected_sorted]
+    assert browser_export(page) == server_rows
+    assert len(captured_extraction) == 1
+    assert captured_extraction[0][0] == [dict(zip(EVENT_FIELDS, row)) for row in expected_source]
+    assert data["events_analyzed"] == 101
 
 
 def test_upstream_warning_is_literal_text(
