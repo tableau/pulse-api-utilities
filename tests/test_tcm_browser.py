@@ -151,7 +151,7 @@ def test_accept_replacement_confirms_submitted_target_and_date_scope(
         assert "2026-01-01" in message
         assert "2026-01-03" in message
     else:
-        assert re.search(r"last[ _]7[ _]days", message, re.I)
+        assert "Last 7 Days (calculated by the server when submitted)" in message
         assert not re.search(r"\d{4}-\d{2}-\d{2}", message)
     assert len(posts) == 1
     payload = posts[0].post_data_json
@@ -173,35 +173,96 @@ def test_accept_replacement_confirms_submitted_target_and_date_scope(
     assert all(query["eventType"] == [EVENT_TYPE] for query in activity_upstream.queries)
 
 
-@pytest.mark.parametrize("outcome", [
-    "success", "extraction_failure", "publication_failure", "publication_exception", "timeout",
-])
-def test_acknowledged_publication_retains_retrieval_and_download(
+@pytest.fixture
+def successful_extraction(
+    offline: OfflineSafety, monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[Any, ...]]:
+    """Capture successful extraction inputs without invoking native Hyper code."""
+    extracted: list[tuple[Any, ...]] = []
+
+    def extraction(*args: Any) -> dict[str, Any]:
+        """Record extraction inputs and return a synthetic successful result."""
+        extracted.append(args)
+        return {"success": True, "row_count": len(args[0])}
+
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
+    return extracted
+
+
+def assert_retained_events(page: Page, data: dict[str, Any]) -> None:
+    """Check retained event rows, browser data, and the parsed browser download."""
+    expect(page.locator("#eventsTable tbody tr")).to_have_count(1)
+    expected = ["2026-01-01T01:00:00Z", EVENT_TYPE, "subscribe", "actor", "", "metric",
+                "Synthetic metric", "actor", ""]
+    assert page.locator("#eventsTable tbody tr td").all_text_contents() == expected
+    assert page.evaluate("window.tcmEventsData") == data["events_data"]
+    assert download_rows(page)[1:] == [expected]
+
+
+def test_successful_acknowledged_publication_retains_retrieval_and_download(
     offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
-    activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch, outcome: str,
+    activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    successful_extraction: list[tuple[Any, ...]],
 ) -> None:
-    """Keep retrieved rows downloadable across publication outcomes without retries."""
+    """Publish once to the acknowledged target while retaining retrieved downloads."""
+    page, _ = offline_page
+    activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
+    published: list[tuple[Any, ...]] = []
+
+    def publication(*args: Any) -> dict[str, Any]:
+        """Capture the remote target and return synthetic publication success."""
+        published.append(args)
+        return {"success": True, "datasource_id": "synthetic-datasource"}
+
+    monkeypatch.setattr(offline.app, "publish_hyper_file", publication)
+    open_form(page, live_server)
+    enable_publishing_with_target(page)
+    posts: list[Request] = []
+    page.on("request", lambda request: posts.append(request) if request.method == "POST" else None)
+    page.once("dialog", lambda dialog: dialog.accept())
+    data = submit(page, live_server)
+    assert data["retrieval_complete"] is True
+    assert data["publication_status"] == "succeeded"
+    expect(page.locator("#progress")).to_have_text(
+        "Activity logs analyzed and datasource published successfully.")
+    expect(page.get_by_role("alert")).to_have_count(0)
+    expect(page.locator("#tcmPublicationStatus")).to_have_class("result-item tcm-status")
+    expect(page.locator("#tcmPublicationStatus")).to_contain_text(data["publication_status"])
+    expect(page.locator("#tcmPublicationStatus")).to_contain_text(data["publication_message"])
+    assert_retained_events(page, data)
+    assert len(posts) == len(successful_extraction) == len(activity_upstream.queries) == 1
+    assert activity_upstream.requested_paths == [PATH]
+    assert activity_upstream.downloads == ["/0"]
+    rows, _columns, path, table = successful_extraction[0]
+    assert rows == data["events_data"]
+    assert table == "Subscription_Events"
+    assert Path(path).parent == offline.output
+    assert published == [(
+        "https://tableau.invalid", "site", "auth", "Synthetic project",
+        "Synthetic prefix - Subscription Events", path, "3.19",
+    )]
+    assert len(data["published_datasources"]) == 1
+
+
+def test_extraction_failure_retains_retrieval_without_remote_publication(
+    offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
+    activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retain retrieved downloads after extraction fails without attempting publication."""
     page, _ = offline_page
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
     extracted: list[tuple[Any, ...]] = []
     published: list[tuple[Any, ...]] = []
 
     def extraction(*args: Any) -> dict[str, Any]:
-        """Capture extraction inputs and simulate success or failure without Hyper."""
+        """Capture extraction inputs and fail before any remote publication."""
         extracted.append(args)
-        if outcome == "extraction_failure":
-            return {"success": False, "error": "synthetic extraction failure"}
-        return {"success": True, "row_count": len(args[0])}
+        return {"success": False, "error": "synthetic extraction failure"}
 
     def publication(*args: Any) -> dict[str, Any]:
-        """Capture publication inputs and simulate the selected remote outcome."""
+        """Record any unexpected remote publication attempt."""
         published.append(args)
-        if outcome == "timeout":
-            raise requests.Timeout("synthetic publication timeout")
-        if outcome == "publication_exception":
-            raise RuntimeError("synthetic publication exception")
-        if outcome == "publication_failure":
-            return {"success": False, "error": "synthetic publication failure"}
         return {"success": True, "datasource_id": "synthetic-datasource"}
 
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
@@ -214,28 +275,17 @@ def test_acknowledged_publication_retains_retrieval_and_download(
     page.once("dialog", lambda dialog: dialog.accept())
     data = submit(page, live_server)
     assert data["retrieval_complete"] is True
-    assert data["publication_status"] == ("succeeded" if outcome == "success" else "failed")
+    assert data["publication_status"] == "failed"
     expect(page.locator("#progress")).to_have_text(
-        "Activity logs analyzed and datasource published successfully." if outcome == "success"
-        else "Activity logs analyzed; datasource publication failed.")
-    expect(page.get_by_role("alert")).to_have_count(0 if outcome == "success" else 1)
-    if outcome != "success":
-        expect(page.get_by_role("alert")).to_have_attribute("id", "tcmPublicationStatus")
-        expect(page.get_by_role("alert")).to_have_class(re.compile(r"\btcm-warning\b"))
+        "Activity logs analyzed; datasource publication failed.")
+    expect(page.get_by_role("alert")).to_have_count(1)
+    expect(page.get_by_role("alert")).to_have_attribute("id", "tcmPublicationStatus")
+    expect(page.get_by_role("alert")).to_have_class(re.compile(r"\btcm-warning\b"))
     expect(page.locator("#tcmPublicationStatus")).to_contain_text(data["publication_status"])
     expect(page.locator("#tcmPublicationStatus")).to_contain_text(data["publication_message"])
-    if outcome in {"publication_failure", "publication_exception", "timeout"}:
-        expect(page.locator("#tcmPublicationStatus")).to_contain_text("Remote outcome is unknown")
-        expect(page.locator("#tcmPublicationStatus")).to_contain_text("verify before retrying")
-    elif outcome == "extraction_failure":
-        expect(page.locator("#tcmPublicationStatus")).to_contain_text("synthetic extraction failure")
-        expect(page.locator("#tcmPublicationStatus")).not_to_contain_text("Remote outcome is unknown")
-    expect(page.locator("#eventsTable tbody tr")).to_have_count(1)
-    expected = ["2026-01-01T01:00:00Z", EVENT_TYPE, "subscribe", "actor", "", "metric",
-                "Synthetic metric", "actor", ""]
-    assert page.locator("#eventsTable tbody tr td").all_text_contents() == expected
-    assert page.evaluate("window.tcmEventsData") == data["events_data"]
-    assert download_rows(page)[1:] == [expected]
+    expect(page.locator("#tcmPublicationStatus")).to_contain_text("synthetic extraction failure")
+    expect(page.locator("#tcmPublicationStatus")).not_to_contain_text("Remote outcome is unknown")
+    assert_retained_events(page, data)
     assert len(posts) == len(extracted) == len(activity_upstream.queries) == 1
     assert activity_upstream.requested_paths == [PATH]
     assert activity_upstream.downloads == ["/0"]
@@ -243,11 +293,63 @@ def test_acknowledged_publication_retains_retrieval_and_download(
     assert rows == data["events_data"]
     assert table == "Subscription_Events"
     assert Path(path).parent == offline.output
-    assert published == ([] if outcome == "extraction_failure" else [(
+    assert published == []
+    assert data["published_datasources"] == []
+
+
+@pytest.mark.parametrize("failure", [
+    {"success": False, "error": "synthetic publication failure"},
+    RuntimeError("synthetic publication exception"),
+    requests.Timeout("synthetic publication timeout"),
+], ids=["failure-result", "exception", "timeout"])
+def test_attempted_remote_failure_retains_retrieval_and_download(
+    offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
+    activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    successful_extraction: list[tuple[Any, ...]], failure: dict[str, Any] | Exception,
+) -> None:
+    """Warn of an unknown remote outcome without retrying or losing retrieved rows."""
+    page, _ = offline_page
+    activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
+    published: list[tuple[Any, ...]] = []
+
+    def publication(*args: Any) -> dict[str, Any]:
+        """Capture the remote attempt and return or raise the supplied failure."""
+        published.append(args)
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(offline.app, "publish_hyper_file", publication)
+    open_form(page, live_server)
+    enable_publishing_with_target(page)
+    posts: list[Request] = []
+    page.on("request", lambda request: posts.append(request) if request.method == "POST" else None)
+    page.once("dialog", lambda dialog: dialog.accept())
+    data = submit(page, live_server)
+    assert data["retrieval_complete"] is True
+    assert data["publication_status"] == "failed"
+    expect(page.locator("#progress")).to_have_text(
+        "Activity logs analyzed; datasource publication failed.")
+    expect(page.get_by_role("alert")).to_have_count(1)
+    expect(page.get_by_role("alert")).to_have_attribute("id", "tcmPublicationStatus")
+    expect(page.get_by_role("alert")).to_have_class(re.compile(r"\btcm-warning\b"))
+    expect(page.locator("#tcmPublicationStatus")).to_contain_text(data["publication_status"])
+    expect(page.locator("#tcmPublicationStatus")).to_contain_text(data["publication_message"])
+    expect(page.locator("#tcmPublicationStatus")).to_contain_text("Remote outcome is unknown")
+    expect(page.locator("#tcmPublicationStatus")).to_contain_text("verify before retrying")
+    assert_retained_events(page, data)
+    assert len(posts) == len(successful_extraction) == len(activity_upstream.queries) == 1
+    assert activity_upstream.requested_paths == [PATH]
+    assert activity_upstream.downloads == ["/0"]
+    rows, _columns, path, table = successful_extraction[0]
+    assert rows == data["events_data"]
+    assert table == "Subscription_Events"
+    assert Path(path).parent == offline.output
+    assert published == [(
         "https://tableau.invalid", "site", "auth", "Synthetic project",
         "Synthetic prefix - Subscription Events", path, "3.19",
-    )])
-    assert len(data["published_datasources"]) == (1 if outcome == "success" else 0)
+    )]
+    assert data["published_datasources"] == []
 
 
 def test_rejected_acknowledgement_clears_stale_results_and_shows_real_400(
