@@ -58,19 +58,21 @@ def test_publishing_requires_literal_true_acknowledgement_before_any_effects(
     effects: list[str] = []
 
     def capture_dispatch(request: requests.PreparedRequest) -> requests.Response:
+        """Record unexpected remote requests and stop them at login."""
         calls.append(request)
         # Stop old code at login without triggering the offline denial/teardown guard.
         return http_response({"error": "synthetic remote call must not occur"}, 503)
 
-    def capture_effect(*args: Any, _name: str, **kwargs: Any) -> dict[str, Any]:
-        effects.append(_name)
+    def capture_effect(*args: Any, effect_name: str, **kwargs: Any) -> dict[str, Any]:
+        """Record an unexpected native or publication effect without executing it."""
+        effects.append(effect_name)
         return {"success": False, "error": "synthetic effect must not occur"}
 
     offline.dispatch = capture_dispatch
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
     for name in ("HyperProcess", "create_hyper_extract_from_data", "create_multi_table_hyper_extract",
                  "publish_hyper_file", "publish_datasource_file"):
-        monkeypatch.setattr(offline.app, name, partial(capture_effect, _name=name))
+        monkeypatch.setattr(offline.app, name, partial(capture_effect, effect_name=name))
 
     response = offline.app.app.test_client().post(
         "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": True, **acknowledgement},
@@ -96,6 +98,7 @@ def test_publishing_requires_literal_true_acknowledgement_before_any_effects(
 def test_nonpublishing_needs_no_replacement_acknowledgement(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, publishing: dict[str, Any],
 ) -> None:
+    """Allow analysis without replacement acknowledgement when publishing is not requested."""
     activity_upstream.pages = [http_response({"files": []})]
     assert "acknowledge_replacement" not in PAYLOAD
     data = request_activity_report(offline, **publishing)

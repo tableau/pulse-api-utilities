@@ -4435,6 +4435,10 @@ def tcm_activity_logs():
         elif publish_datasources and hyper_result and not hyper_result.get('success'):
             publication_status = 'failed'
             publication_message = f'Publication failed: extraction failed: {hyper_result["error"]}'
+        elif publish_datasources:
+            publication_status = 'failed'
+            publication_message = 'Publication failed: extract was unavailable after complete retrieval.'
+            results.append({'success': False, 'message': publication_message})
         
         # Step 11: Save combined logs to text file (optional, for debugging)
         output_filename = f"tcm_metric_subscription_logs_{date_file_label}_{site_luid}_{timestamp}.txt"
