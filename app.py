@@ -3678,6 +3678,29 @@ def export_definitions():
             'error_type': type(e).__name__
         })
 
+def tcm_event_time_sort_key(event):
+    """Newest instants first, stable invalid tail; keep in sync with tcmEventInstant.
+
+    Accept YYYY-MM-DDTHH:mm:ss[.1-6 digits][Z|±HH:mm], with naive times as UTC.
+    Integer microseconds preserve ties and precision without rewriting source text.
+    """
+    value = event.get('event_time', '')
+    if not re.fullmatch(
+        r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+        r'(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?', value
+    ):
+        return (1, 0)
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        return (1, 0)
+    offset = parsed.utcoffset() or timedelta(0)
+    micros = ((parsed.toordinal() * 86400 + parsed.hour * 3600 + parsed.minute * 60
+               + parsed.second) * 1000000 + parsed.microsecond
+              - (offset.days * 86400 + offset.seconds) * 1000000)
+    return (0, -micros)
+
+
 @app.route('/tcm-activity-logs', methods=['POST'])
 def tcm_activity_logs():
     """Fetch Tableau Cloud Manager activity logs for a site"""
@@ -4213,6 +4236,8 @@ def tcm_activity_logs():
                                 # Try to get name directly from metric data first
                                 metric_name = (metric_data.get('metadata', {}).get('name') or
                                              metric_data.get('name'))
+                                if metric_name == 'Unknown':
+                                    metric_name = ''
                                 
                                 # If no direct name, find the definition name
                                 if not metric_name and def_id and definitions:
@@ -4319,7 +4344,7 @@ def tcm_activity_logs():
                 writer.writeheader()
                 
                 # Sort events by event time (most recent first)
-                sorted_events = sorted(enriched_events, key=lambda x: x.get('event_time', ''), reverse=True)
+                sorted_events = sorted(enriched_events, key=tcm_event_time_sort_key)
                 
                 for event in sorted_events:
                     writer.writerow({
