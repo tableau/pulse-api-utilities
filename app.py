@@ -1314,15 +1314,13 @@ def publish_hyper_file(server_url, site_id, auth_token, project_name, datasource
             }
         
         # Step 2: Build multipart request
-        publish_url = f"{server_url}/api/{api_version}/sites/{site_id}/datasources"
+        publish_url = f"{server_url}/api/{api_version}/sites/{site_id}/datasources?overwrite=true"
         
         # Create the XML payload
-        xml_payload = f"""<?xml version='1.0' encoding='UTF-8'?>
-<tsRequest>
-    <datasource name='{datasource_name}'>
-        <project id='{project_id}' />
-    </datasource>
-</tsRequest>"""
+        xml_root = ET.Element('tsRequest')
+        datasource = ET.SubElement(xml_root, 'datasource', name=datasource_name)
+        ET.SubElement(datasource, 'project', id=project_id)
+        xml_payload = ET.tostring(xml_root, encoding='utf-8', xml_declaration=True)
         
         # Read the Hyper file
         with open(hyper_file_path, 'rb') as f:
@@ -1338,7 +1336,7 @@ def publish_hyper_file(server_url, site_id, auth_token, project_name, datasource
         body_parts.append(b'Content-Disposition: form-data; name="request_payload"')
         body_parts.append(b'Content-Type: text/xml')
         body_parts.append(b'')
-        body_parts.append(xml_payload.encode('utf-8'))
+        body_parts.append(xml_payload)
         
         # Part 2: Hyper file
         body_parts.append(f'--{boundary}'.encode())
@@ -3685,6 +3683,21 @@ def tcm_activity_logs():
         data = request.json
         results = []
         publish_datasources = data.get('publish_datasources') == 'on' or data.get('publish_datasources') == True
+        if publish_datasources and data.get('acknowledge_replacement') is not True:
+            return jsonify({
+                'success': False,
+                'error': 'Publishing requires acknowledge_replacement to be boolean true to explicitly opt into replacing the datasource'
+            }), 400
+        if publish_datasources:
+            for field, default in [('project_name', 'Default'), ('datasource_prefix', 'TCM Activity')]:
+                value = data.get(field, default)
+                if not isinstance(value, str) or not value.strip():
+                    return jsonify({
+                        'success': False,
+                        'error': f'Publishing requires a nonempty {field}'
+                    }), 400
+            project_name = data.get('project_name', 'Default').strip()
+            datasource_prefix = data.get('datasource_prefix', 'TCM Activity').strip()
         publication_status = 'blocked' if publish_datasources else 'not_requested'
         publication_message = None
         
@@ -3717,7 +3730,7 @@ def tcm_activity_logs():
                 return jsonify({
                     'success': False,
                     'error': 'Custom date range requires both start and end dates'
-                })
+                }), 400
             
             try:
                 target_start_date = datetime.strptime(start_date_str, '%Y-%m-%d')
@@ -3727,14 +3740,14 @@ def tcm_activity_logs():
                 return jsonify({
                     'success': False,
                     'error': f'Invalid date format: {str(e)}'
-                })
+                }), 400
         
         # Validate required fields
         if not all([tcm_uri, pat_token, site_luid, tableau_server, tableau_site_id, tableau_pat_name, tableau_pat_token]):
             return jsonify({
                 'success': False,
                 'error': 'Missing required fields: all TCM and Tableau credentials are required'
-            })
+            }), 400
         
         results.append({'success': True, 'message': f'🚀 Starting Tableau Cloud Manager activity log retrieval...'})
         results.append({'success': True, 'message': f'📊 Site LUID: {site_luid}'})
@@ -4359,6 +4372,12 @@ def tcm_activity_logs():
                 )
             except Exception as e:
                 hyper_result = {'success': False, 'error': str(e)}
+
+            if (not isinstance(hyper_result, dict)
+                    or type(hyper_result.get('success')) is not bool
+                    or (hyper_result['success'] and 'row_count' not in hyper_result)
+                    or (not hyper_result['success'] and 'error' not in hyper_result)):
+                hyper_result = {'success': False, 'error': 'Hyper extraction returned an invalid result'}
             
             print(f"DEBUG: Hyper result: {hyper_result}")
             
@@ -4384,9 +4403,6 @@ def tcm_activity_logs():
         elif publish_datasources and hyper_files and hyper_result and hyper_result.get('success'):
             publication_status = 'failed'
             results.append({'success': True, 'message': '\n📤 Publishing datasource to Tableau Cloud...'})
-            
-            project_name = data.get('project_name', 'Default').strip()
-            datasource_prefix = data.get('datasource_prefix', 'TCM Activity').strip()
             
             # We already have auth from earlier steps
             # auth_token, site_id_returned are from Tableau auth
@@ -4430,6 +4446,11 @@ def tcm_activity_logs():
         elif publish_datasources and hyper_result and not hyper_result.get('success'):
             publication_status = 'failed'
             publication_message = f'Publication failed: extraction failed: {hyper_result["error"]}'
+        elif publish_datasources:
+            # Defensive fallback; valid extraction outcomes are handled above.
+            publication_status = 'failed'
+            publication_message = 'Publication failed: extract was unavailable after complete retrieval.'
+            results.append({'success': False, 'message': publication_message})
         
         # Step 11: Save combined logs to text file (optional, for debugging)
         output_filename = f"tcm_metric_subscription_logs_{date_file_label}_{site_luid}_{timestamp}.txt"

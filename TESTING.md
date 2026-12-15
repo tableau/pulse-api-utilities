@@ -68,13 +68,20 @@ previous artifacts.
 - [TCM extraction](tests/test_tcm_extraction.py): logical `text` descriptors become
   native column types inside the existing helper, using controlled native doubles;
   unavailable types and conversion failures do not start Hyper.
+- [TCM publication](tests/test_tcm_publication.py): the real publishing helper sends
+  `overwrite=true`, the selected target, and synthetic extract bytes through controlled
+  HTTP responses, including a simulated existing-datasource rejection without the flag.
+  This does not publish remotely or establish live datasource identity preservation.
+  Parsed outgoing XML checks keep special characters and injection-shaped names
+  literal, with exactly one datasource and the selected project.
 - [TCM completeness](tests/test_tcm_completeness.py): pagination, date chunks,
   downloads, record validation, and Enrichment failures through the real Flask route.
   Partial results report retrieval completeness and publication status; incomplete
   or empty results cannot reach Hyper file creation or publication.
 - [Connected TCM browser tests](tests/test_tcm_browser.py): submit the real TCM form
   to the test-owned Flask server and check warnings, publication status, retained
-  Activity Events, literal text rendering, and downloaded report contents.
+  Activity Events, literal text rendering, and downloaded report contents. Replacement
+  confirmation/cancellation and extraction/publication failures use controlled doubles.
 - [Browser smoke](tests/test_browser_smoke.py): real page, utility forms and Back
   navigation, local API connection check, and blocked synthetic external fetch.
 - [Offline guards](tests/test_offline_guards.py): network/process/native/write
@@ -105,3 +112,41 @@ Chromium/Node internals or arbitrary foreign-library syscalls. This suite does n
 prove real-service integration, native Hyper correctness, publication, operational
 volume, or consumer compatibility. Production requirements include unpinned
 dependencies, so the environment is not fully transitively locked.
+
+## Replacement Opt-In
+
+Publishing callers of `POST /tcm-activity-logs` must now send
+`acknowledge_replacement: true` as a JSON boolean. Missing or other values return
+HTTP 400 before external calls. Nonpublishing requests need no acknowledgement.
+The legacy publishing value `"on"` requires the same literal boolean acknowledgement.
+Missing credentials and missing/invalid custom dates also return HTTP 400 rather
+than HTTP 200, so the browser identifies these as request validation failures.
+The browser asks for confirmation of the target and scope before sending this flag;
+cancellation sends no request and preserves previous results.
+For the default date range, confirmation names the submitted Last 7 Days rule;
+the server resolves its exact timestamps when the request is processed. Custom
+date endpoints are shown as entered. This preserves server-calculated defaults
+rather than introducing browser-calculated timestamps.
+
+This flag is explicit opt-in to replacement, not authentication or proof that a
+human saw the confirmation. It cannot override complete/nonempty retrieval checks.
+Retrieval and publication outcomes remain separate, and output failures retain
+recovered rows/downloads. Publication is not retried automatically; any attempted
+remote publication failure can leave the remote outcome unknown and must be
+verified before retrying. Extraction failures do not imply an unknown remote
+outcome because no publication was attempted. These web
+guards do not apply to the separate `tcm_activity_cli.py` utility.
+
+Publishing rejects explicitly empty or non-string project names and datasource
+prefixes before external calls or file writes. Omitted fields retain their existing
+defaults; nonpublishing requests do not validate publication targets.
+
+Invalid extraction result shapes (non-dicts, non-boolean/missing success, or missing
+row count/error fields) are treated as extraction failure before their fields are
+read. Retrieved Activity Events and downloads remain available, and publication is
+not attempted. This checks required field presence, not every field's value, and
+does not directly exercise the defensive terminal publication branch.
+
+Connected browser coverage checks that submitted date markup is displayed as text
+in real validation errors. The shared error renderer escapes error details as well
+as the main error message.

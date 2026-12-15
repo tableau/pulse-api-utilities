@@ -243,6 +243,7 @@ def test_all_seven_credentials_required_before_remote_work(offline: OfflineSafet
     """Verify omitting any required credential produces the validation error."""
     payload: dict[str, str] = {**PAYLOAD, missing: ""}
     response = offline.app.app.test_client().post("/tcm-activity-logs", json=payload)
+    assert response.status_code == 400
     data: dict[str, Any] = response.get_json()
     assert data["success"] is False
     assert data["error"] == "Missing required fields: all TCM and Tableau credentials are required"
@@ -373,7 +374,8 @@ def test_publication_success_uses_target(
 
     monkeypatch.setattr(offline.app, "publish_hyper_file", publication)
     response = offline.app.app.test_client().post(
-        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": True, **target},
+        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": True,
+                                    "acknowledge_replacement": True, **target},
     )
     data: dict[str, Any] = response.get_json()
     assert response.status_code == 200
@@ -430,7 +432,8 @@ def test_extraction_failure_prevents_publication(
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
     monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", extraction)
     response = offline.app.app.test_client().post(
-        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": True},
+        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": True,
+                                    "acknowledge_replacement": True},
     )
     data: dict[str, Any] = response.get_json()
     assert response.status_code == 200
@@ -459,7 +462,8 @@ def test_publication_failure_retains_rows_and_files(
 
     monkeypatch.setattr(offline.app, "publish_hyper_file", publication)
     response = offline.app.app.test_client().post(
-        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": True},
+        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": True,
+                                    "acknowledge_replacement": True},
     )
     data: dict[str, Any] = response.get_json()
     assert response.status_code == 200
@@ -483,7 +487,8 @@ def test_unavailable_hyper_prevents_extraction_and_publication(
 ) -> None:
     """Keep both offline denial guards active when Hyper is unavailable."""
     response = offline.app.app.test_client().post(
-        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": True},
+        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": True,
+                                    "acknowledge_replacement": True},
     )
     data: dict[str, Any] = response.get_json()
     assert response.status_code == 200
