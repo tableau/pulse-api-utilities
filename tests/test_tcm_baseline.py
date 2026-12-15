@@ -302,9 +302,14 @@ def test_extraction_schema_and_rows_without_native_execution(
 
 
 @pytest.mark.parametrize("lookup_fails", [False, True], ids=["lookup-ok", "lookup-failed"])
+@pytest.mark.parametrize("metric_name, definition_name", [
+    ('Historical\tmetric\n"one"', 'Historical\tdefinition\n"one"'),
+    ("Unknown", "Unknown"),
+], ids=["special-characters", "literal-unknown"])
 def test_source_names_stay_per_row_across_route_tsv_and_extraction(
     offline: OfflineSafety, upstream: list[requests.PreparedRequest],
     successful_extraction: list[tuple[Any, ...]], lookup_fails: bool,
+    metric_name: str, definition_name: str,
 ) -> None:
     """Historical source names survive shared metric IDs, lookup failures, and TSV quoting."""
     dispatch = offline.dispatch
@@ -314,8 +319,8 @@ def test_source_names_stay_per_row_across_route_tsv_and_extraction(
          "actorUserLuid": "actor", "initiatingUserLuid": "source-initiator",
          "subscriberUserLuid": "subscriber", "scopedMetricId": "scoped",
          "subscriptionOperation": "subscribe", "eventId": "event-1", "action": "add",
-         "metricName": 'Historical\tmetric\n"one"', "definitionId": "definition",
-         "definitionName": 'Historical\tdefinition\n"one"', "dataSourceId": "datasource-1",
+         "metricName": metric_name, "definitionId": "definition",
+         "definitionName": definition_name, "dataSourceId": "datasource-1",
          "subpage": "overview", "embeddingWebComponent": "tableau-pulse"},
         {"eventType": "metric_subscription_change", "eventTime": "2026-01-02T02:00:00Z",
          "actorUserLuid": "actor", "targetUserLuid": "target", "scopedMetricId": "scoped",
@@ -343,9 +348,9 @@ def test_source_names_stay_per_row_across_route_tsv_and_extraction(
     assert data["retrieval_complete"] is True
     expected_rows = [
         ["2026-01-02T01:00:00Z", "metric_subscription_change", "subscribe", "subscriber",
-         "subscriber@example.invalid", "scoped", 'Historical\tmetric\n"one"', "actor",
+         "subscriber@example.invalid", "scoped", metric_name, "actor",
          "actor@example.invalid", "add", "definition",
-         'Historical\tdefinition\n"one"', "datasource-1", "overview", "tableau-pulse"],
+         definition_name, "datasource-1", "overview", "tableau-pulse"],
         ["2026-01-02T02:00:00Z", "metric_subscription_change", "unsubscribe", "target",
          "target@example.invalid", "scoped", "Historical metric two", "actor",
          "actor@example.invalid", "remove", "definition",

@@ -2318,6 +2318,24 @@
             document.getElementById('results').style.display = 'block';
         }
 
+        const tcmEventColumns = [
+            { key: 'event_time', label: 'Event Time', className: 'tcm-cell-nowrap' },
+            { key: 'event_type', label: 'Event Type', className: 'tcm-cell-nowrap' },
+            { key: 'subscription_operation', label: 'Subscription Operation', className: 'tcm-cell-nowrap' },
+            { key: 'subscriber_user_id', label: 'Subscriber User ID', className: 'tcm-cell-id' },
+            { key: 'subscriber_user_name', label: 'Subscriber User Name', downloadLabel: 'Subscriber User Name or email' },
+            { key: 'metric_id', label: 'Metric ID', className: 'tcm-cell-id' },
+            { key: 'metric_name', label: 'Metric Name' },
+            { key: 'initiating_user_id', label: 'Initiating User ID', className: 'tcm-cell-id' },
+            { key: 'initiating_user_name', label: 'Initiating User Name' },
+            { key: 'action', label: 'Action' },
+            { key: 'definition_id', label: 'Definition ID', className: 'tcm-cell-id' },
+            { key: 'definition_name', label: 'Definition Name' },
+            { key: 'datasource_id', label: 'Datasource ID', className: 'tcm-cell-id' },
+            { key: 'subpage', label: 'Subpage' },
+            { key: 'embedding_web_component', label: 'Embedding Web Component' }
+        ];
+
         // Show TCM results with tables
         function showTCMResults(result, completionMessage = '✅ Analysis completed!') {
             console.log('showTCMResults called with:', result);
@@ -2377,21 +2395,9 @@
                 eventsTableHTML += '<table id="eventsTable" class="tcm-events-table" style="width: 100%; border-collapse: collapse; font-size: 12px; background-color: white;">';
                 eventsTableHTML += '<thead style="position: sticky; top: 0; z-index: 1;">';
                 eventsTableHTML += '<tr style="background-color: #f5f5f5; border-bottom: 2px solid #ddd;">';
-                eventsTableHTML += '<th>Event Time</th>';
-                eventsTableHTML += '<th>Event Type</th>';
-                eventsTableHTML += '<th>Subscription Operation</th>';
-                eventsTableHTML += '<th>Subscriber User ID</th>';
-                eventsTableHTML += '<th>Subscriber User Name</th>';
-                eventsTableHTML += '<th>Metric ID</th>';
-                eventsTableHTML += '<th>Metric Name</th>';
-                eventsTableHTML += '<th>Initiating User ID</th>';
-                eventsTableHTML += '<th>Initiating User Name</th>';
-                eventsTableHTML += '<th scope="col">Action</th>';
-                eventsTableHTML += '<th scope="col">Definition ID</th>';
-                eventsTableHTML += '<th scope="col">Definition Name</th>';
-                eventsTableHTML += '<th scope="col">Datasource ID</th>';
-                eventsTableHTML += '<th scope="col">Subpage</th>';
-                eventsTableHTML += '<th scope="col">Embedding Web Component</th>';
+                tcmEventColumns.forEach(column => {
+                    eventsTableHTML += '<th scope="col">' + escapeText(column.label) + '</th>';
+                });
                 eventsTableHTML += '</tr>';
                 eventsTableHTML += '</thead>';
                 eventsTableHTML += '<tbody>';
@@ -2403,21 +2409,10 @@
                 displayEvents.forEach((row, index) => {
                     const bgColor = index % 2 === 0 ? '#fff' : '#f9f9f9';
                     eventsTableHTML += '<tr style="background-color: ' + bgColor + ';">';
-                    eventsTableHTML += '<td class="tcm-cell-nowrap">' + escapeText(row.event_time || '') + '</td>';
-                    eventsTableHTML += '<td class="tcm-cell-nowrap">' + escapeText(row.event_type || '') + '</td>';
-                    eventsTableHTML += '<td class="tcm-cell-nowrap">' + escapeText(row.subscription_operation || '') + '</td>';
-                    eventsTableHTML += '<td class="tcm-cell-id">' + escapeText(row.subscriber_user_id || '') + '</td>';
-                    eventsTableHTML += '<td>' + escapeText(row.subscriber_user_name || '') + '</td>';
-                    eventsTableHTML += '<td class="tcm-cell-id">' + escapeText(row.metric_id || '') + '</td>';
-                    eventsTableHTML += '<td>' + escapeText(row.metric_name || '') + '</td>';
-                    eventsTableHTML += '<td class="tcm-cell-id">' + escapeText(row.initiating_user_id || '') + '</td>';
-                    eventsTableHTML += '<td>' + escapeText(row.initiating_user_name || '') + '</td>';
-                    eventsTableHTML += '<td>' + escapeText(row.action ?? '') + '</td>';
-                    eventsTableHTML += '<td class="tcm-cell-id">' + escapeText(row.definition_id ?? '') + '</td>';
-                    eventsTableHTML += '<td>' + escapeText(row.definition_name ?? '') + '</td>';
-                    eventsTableHTML += '<td class="tcm-cell-id">' + escapeText(row.datasource_id ?? '') + '</td>';
-                    eventsTableHTML += '<td>' + escapeText(row.subpage ?? '') + '</td>';
-                    eventsTableHTML += '<td>' + escapeText(row.embedding_web_component ?? '') + '</td>';
+                    tcmEventColumns.forEach(column => {
+                        const cellClass = column.className ? ' class="' + column.className + '"' : '';
+                        eventsTableHTML += '<td' + cellClass + '>' + escapeText(row[column.key] ?? '') + '</td>';
+                    });
                     eventsTableHTML += '</tr>';
                 });
                 
@@ -2959,23 +2954,7 @@
             }
             
             // Create CSV content with tab separator (matching the server-side format)
-            const headers = [
-                'Event Time',
-                'Event Type',
-                'Subscription Operation',
-                'Subscriber User ID',
-                'Subscriber User Name or email',
-                'Metric ID',
-                'Metric Name',
-                'Initiating User ID',
-                'Initiating User Name',
-                'Action',
-                'Definition ID',
-                'Definition Name',
-                'Datasource ID',
-                'Subpage',
-                'Embedding Web Component'
-            ];
+            const headers = tcmEventColumns.map(column => column.downloadLabel ?? column.label);
 
             const encodeField = value => {
                 const text = String(value ?? '');
@@ -2988,23 +2967,7 @@
             const sortedEvents = window.tcmEventsData.slice().sort(compareTCMEventTimes);
             
             sortedEvents.forEach(event => {
-                const row = [
-                    event.event_time,
-                    event.event_type,
-                    event.subscription_operation,
-                    event.subscriber_user_id,
-                    event.subscriber_user_name,
-                    event.metric_id,
-                    event.metric_name,
-                    event.initiating_user_id,
-                    event.initiating_user_name,
-                    event.action,
-                    event.definition_id,
-                    event.definition_name,
-                    event.datasource_id,
-                    event.subpage,
-                    event.embedding_web_component
-                ];
+                const row = tcmEventColumns.map(column => event[column.key]);
                 csvContent += row.map(encodeField).join('\t') + '\n';
             });
             

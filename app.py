@@ -4298,6 +4298,27 @@ def tcm_activity_logs():
         results.append({'success': True, 'message': f'  ✅ Enriched {len(enriched_events)} events'})
         
         # Step 9: Create CSV file
+        tcm_columns = [
+            ('event_time', 'Event Time'),
+            ('event_type', 'Event Type'),
+            ('subscription_operation', 'Subscription Operation'),
+            ('subscriber_user_id', 'Subscriber User ID'),
+            ('subscriber_user_name', 'Subscriber User Name'),
+            ('metric_id', 'Metric ID'),
+            ('metric_name', 'Metric Name'),
+            ('initiating_user_id', 'Initiating User ID'),
+            ('initiating_user_name', 'Initiating User Name'),
+            ('action', 'Action'),
+            ('definition_id', 'Definition ID'),
+            ('definition_name', 'Definition Name'),
+            ('datasource_id', 'Datasource ID'),
+            ('subpage', 'Subpage'),
+            ('embedding_web_component', 'Embedding Web Component'),
+        ]
+        fieldnames = [
+            'Subscriber User Name or email' if key == 'subscriber_user_name' else label
+            for key, label in tcm_columns
+        ]
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         date_file_label = date_label.replace(' ', '_').replace(',', '').replace('-', '_to_')
         
@@ -4312,47 +4333,16 @@ def tcm_activity_logs():
         
         try:
             with open(csv_path, 'w', newline='', encoding='utf-8') as csvfile:
-                fieldnames = [
-                    'Event Time',
-                    'Event Type',
-                    'Subscription Operation',
-                    'Subscriber User ID',
-                    'Subscriber User Name or email',
-                    'Metric ID',
-                    'Metric Name',
-                    'Initiating User ID',
-                    'Initiating User Name',
-                    'Action',
-                    'Definition ID',
-                    'Definition Name',
-                    'Datasource ID',
-                    'Subpage',
-                    'Embedding Web Component'
-                ]
                 writer = csv.DictWriter(csvfile, fieldnames=fieldnames, delimiter='\t')
                 writer.writeheader()
                 
                 # Sort events by event time (most recent first)
                 sorted_events = sorted(enriched_events, key=tcm_event_time_sort_key)
                 
-                for event in sorted_events:
-                    writer.writerow({
-                        'Event Time': event['event_time'],
-                        'Event Type': event['event_type'],
-                        'Subscription Operation': event['subscription_operation'],
-                        'Subscriber User ID': event['subscriber_user_id'],
-                        'Subscriber User Name or email': event['subscriber_user_name'],
-                        'Metric ID': event['metric_id'],
-                        'Metric Name': event['metric_name'],
-                        'Initiating User ID': event['initiating_user_id'],
-                        'Initiating User Name': event['initiating_user_name'],
-                        'Action': event['action'],
-                        'Definition ID': event['definition_id'],
-                        'Definition Name': event['definition_name'],
-                        'Datasource ID': event['datasource_id'],
-                        'Subpage': event['subpage'],
-                        'Embedding Web Component': event['embedding_web_component']
-                    })
+                writer.writerows(
+                    {header: event[key] for (key, _), header in zip(tcm_columns, fieldnames)}
+                    for event in sorted_events
+                )
             
             results.append({'success': True, 'message': f'  ✅ CSV created: {csv_filename}'})
             results.append({'success': True, 'message': f'     ({len(enriched_events)} rows)'})
@@ -4378,21 +4368,7 @@ def tcm_activity_logs():
             print(f"DEBUG: Events data count: {len(enriched_events)}")
             
             hyper_columns = [
-                ('Event Time', 'text', 'event_time'),
-                ('Event Type', 'text', 'event_type'),
-                ('Subscription Operation', 'text', 'subscription_operation'),
-                ('Subscriber User ID', 'text', 'subscriber_user_id'),
-                ('Subscriber User Name', 'text', 'subscriber_user_name'),
-                ('Metric ID', 'text', 'metric_id'),
-                ('Metric Name', 'text', 'metric_name'),
-                ('Initiating User ID', 'text', 'initiating_user_id'),
-                ('Initiating User Name', 'text', 'initiating_user_name'),
-                ('Action', 'text', 'action'),
-                ('Definition ID', 'text', 'definition_id'),
-                ('Definition Name', 'text', 'definition_name'),
-                ('Datasource ID', 'text', 'datasource_id'),
-                ('Subpage', 'text', 'subpage'),
-                ('Embedding Web Component', 'text', 'embedding_web_component')
+                (label, 'text', key) for key, label in tcm_columns
             ]
             
             try:

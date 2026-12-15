@@ -243,7 +243,7 @@ def test_expanded_table_fields_are_literal_and_match_outputs(
     assert data["events_data"] == [dict(zip(EVENT_FIELDS, expected))]
     assert page.evaluate("window.tcmEventsData") == data["events_data"]
     assert page.locator("#eventsTable thead th").all_text_contents() == TABLE_HEADERS
-    expect(page.locator('#eventsTable thead th[scope="col"]')).to_have_count(6)
+    expect(page.locator('#eventsTable thead th[scope="col"]')).to_have_count(15)
     assert page.locator("#eventsTable tbody tr td").all_text_contents() == expected
     expect(page.locator("#copyResults svg")).to_have_count(0)
     assert page.evaluate("typeof window.expandedExecuted") == "undefined"
