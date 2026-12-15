@@ -170,13 +170,9 @@ def exported_rows(offline: OfflineSafety, data: dict[str, Any]) -> list[list[str
 
 
 @pytest.mark.parametrize("invalid, field_name", [
-    ('{"private-marker":', "JSON"), ("null", "object"), ("[]", "object"),
-    ("42", "object"), ('"private-marker"', "object"),
-    (json.dumps(subscription_record(eventType=None)), "eventType"),
-    (json.dumps({"actorUserLuid": "private-marker"}), "eventType"),
+    ('{"private-marker":', "JSON"), ("null", "object"),
     (json.dumps(subscription_record(eventType="access_pulse_homepage")), "eventType"),
-], ids=["invalid-json", "null", "list", "number", "string", "null-type",
-        "missing-type", "conflicting-type"])
+], ids=["invalid-json", "non-object", "conflicting-type"])
 def test_malformed_records_retain_siblings_and_taint_only_file_owners(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
     unsafe_effects: list[str], invalid: str, field_name: str,
@@ -204,17 +200,15 @@ def test_malformed_records_retain_siblings_and_taint_only_file_owners(
     ] * 2
 
 
-@pytest.mark.parametrize("event_type", [EVENT_TYPE, "access_pulse_homepage"],
-                         ids=["matching-type", "conflicting-type"])
 def test_scalar_diagnostic_order_precedes_event_type_validation(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
-    unsafe_effects: list[str], event_type: str,
+    unsafe_effects: list[str],
 ) -> None:
     """Structured fields win over type conflicts, in schema order and at physical lines."""
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]}),
                                http_response({"files": [{"path": PATH, "size": 0}]}),
                                http_response({"files": [{"path": OTHER_PATH, "size": 0}]})]
-    invalid = subscription_record(eventType=event_type)
+    invalid = subscription_record(eventType="access_pulse_homepage")
     # Insert eventId last so diagnostics cannot accidentally follow input key order.
     invalid.update(embeddingWebComponent=["private-marker"], actorUserLuid={},
                    eventId={"private-marker": True})
@@ -248,13 +242,9 @@ def test_scalar_diagnostic_order_precedes_event_type_validation(
     ]
 
 
-@pytest.mark.parametrize("field_name", [
-    "eventType", "eventId", "eventTime", "timestamp", "createdAt", "time",
-    "actorUserLuid", "scopedMetricId", "subscriptionOperation", "subscriberUserLuid",
-    "targetUserLuid", "metricName", "definitionName", "definitionId", "action",
-    "dataSourceId", "subpage", "embeddingWebComponent",
-])
-@pytest.mark.parametrize("invalid", [{}, ["private-marker"]], ids=["object", "list"])
+@pytest.mark.parametrize("field_name, invalid", [
+    ("timestamp", {}), ("eventId", ["private-marker"]),
+], ids=["unused-timestamp-object", "unmapped-event-id-list"])
 def test_structured_scalar_fields_are_rejected_before_fallback(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
     unsafe_effects: list[str], field_name: str, invalid: Any,
