@@ -204,6 +204,50 @@ def test_malformed_records_retain_siblings_and_taint_only_file_owners(
     ] * 2
 
 
+@pytest.mark.parametrize("event_type", [EVENT_TYPE, "access_pulse_homepage"],
+                         ids=["matching-type", "conflicting-type"])
+def test_scalar_diagnostic_order_precedes_event_type_validation(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str], event_type: str,
+) -> None:
+    """Structured fields win over type conflicts, in schema order and at physical lines."""
+    activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]}),
+                               http_response({"files": [{"path": PATH, "size": 0}]}),
+                               http_response({"files": [{"path": OTHER_PATH, "size": 0}]})]
+    invalid = subscription_record(eventType=event_type)
+    # Insert eventId last so diagnostics cannot accidentally follow input key order.
+    invalid.update(embeddingWebComponent=["private-marker"], actorUserLuid={},
+                   eventId={"private-marker": True})
+    sibling = subscription_record(eventTime="2026-01-01T02:00:00Z",
+                                  subscriptionOperation="unsubscribe")
+    activity_upstream.download_responses["/0"] = http_response(
+        "\r\n \t\r\n" + json.dumps(invalid) + "\r\n\t\r\n" + json.dumps(sibling) + "\r\n",
+        raw=True,
+    )
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = request_activity_report(offline, end_date="2026-01-15", publish_datasources=True,
+                                   acknowledge_replacement=True)
+    assert_incomplete_analysis(data, 2, unsafe_effects)
+    warnings = [f"{PATH}, line 3: invalid scalar field {field}"
+                for field in ("eventId", "actorUserLuid", "embeddingWebComponent")]
+    assert [state["complete"] for state in data["retrieval_ranges"]] == [False, False, True]
+    assert [state["warnings"] for state in data["retrieval_ranges"]] == [warnings, warnings, []]
+    assert [item["message"] for item in data["results"]
+            if item["message"].startswith("⚠️ Incomplete retrieval:")] == [
+        f"⚠️ Incomplete retrieval: {warning}" for warning in warnings
+    ]
+    assert "private-marker" not in json.dumps(data)
+    assert exported_rows(offline, data) == [
+        ["Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
+         "Subscriber User Name or email", "Metric ID", "Metric Name", "Initiating User ID",
+         "Initiating User Name"],
+        ["2026-01-01T02:00:00Z", EVENT_TYPE, "unsubscribe", "actor", "", "metric",
+         "Synthetic metric", "actor", ""],
+        ["2026-01-01T01:00:00Z", EVENT_TYPE, "subscribe", "actor", "", "metric",
+         "Synthetic metric", "actor", ""],
+    ]
+
+
 @pytest.mark.parametrize("field_name", [
     "eventType", "eventId", "eventTime", "timestamp", "createdAt", "time",
     "actorUserLuid", "scopedMetricId", "subscriptionOperation", "subscriberUserLuid",
