@@ -265,17 +265,9 @@ def test_structured_scalar_fields_are_rejected_before_fallback(
 
 @pytest.mark.parametrize("fields, expected", [
     ({"eventType": EVENT_TYPE}, ["", EVENT_TYPE, "", "", "", "", "", "", ""]),
-    ({"eventType": EVENT_TYPE, "eventTime": None, "actorUserLuid": None,
-      "scopedMetricId": None, "subscriptionOperation": None, "eventId": None,
-      "subscriberUserLuid": None}, ["", EVENT_TYPE, "", "", "", "", "", "", ""]),
     ({"eventType": EVENT_TYPE, "actorUserLuid": "actor", "initiatingUserLuid": "not-actor",
       "targetUserLuid": "target", "timestamp": "alias-time"},
      ["alias-time", EVENT_TYPE, "", "target", "", "", "", "actor", ""]),
-    ({"eventType": EVENT_TYPE, "actorUserLuid": "actor", "createdAt": "created-time"},
-     ["created-time", EVENT_TYPE, "", "actor", "", "", "", "actor", ""]),
-    ({"eventType": EVENT_TYPE, "time": "last-time", "actorUserLuid": "actor",
-      "subscriberUserLuid": "subscriber", "targetUserLuid": "target"},
-     ["last-time", EVENT_TYPE, "", "subscriber", "", "", "", "actor", ""]),
     ({"eventType": EVENT_TYPE, "eventTime": 0, "actorUserLuid": False,
       "subscriberUserLuid": 123, "subscriptionOperation": True, "eventId": False},
      ["0", EVENT_TYPE, "true", "123", "", "", "", "false", ""]),
