@@ -23,14 +23,14 @@ pytestmark = pytest.mark.browser
 TABLE_HEADERS = [
     "Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
     "Subscriber User Name", "Metric ID", "Metric Name", "Initiating User ID",
-    "Initiating User Name", "Event ID", "Action", "Definition ID", "Definition Name",
+    "Initiating User Name", "Action", "Definition ID", "Definition Name",
     "Datasource ID", "Subpage", "Embedding Web Component",
 ]
 DOWNLOAD_HEADERS = [*TABLE_HEADERS[:4], "Subscriber User Name or email", *TABLE_HEADERS[5:]]
 EVENT_FIELDS = [
     "event_time", "event_type", "subscription_operation", "subscriber_user_id",
     "subscriber_user_name", "metric_id", "metric_name", "initiating_user_id",
-    "initiating_user_name", "event_id", "action", "definition_id", "definition_name",
+    "initiating_user_name", "action", "definition_id", "definition_name",
     "datasource_id", "subpage", "embedding_web_component",
 ]
 
@@ -118,7 +118,7 @@ def test_partial_retrieval_warns_and_downloads_recovered_rows(
     expect(page.locator("#tcmPublicationStatus")).to_contain_text(data["publication_message"])
     expect(page.locator("#eventsTable tbody tr")).to_have_count(1)
     expected = ["2026-01-01T01:00:00Z", EVENT_TYPE, "subscribe", "actor", "", "metric",
-                "Synthetic metric", "actor", "", "", "", "", "", "", "", ""]
+                "Synthetic metric", "actor", "", "", "", "", "", "", ""]
     assert page.locator("#eventsTable tbody tr td").all_text_contents() == expected
     with page.expect_download() as pending:
         page.get_by_role("button", name="📥 Download CSV", exact=True).click()
@@ -128,7 +128,7 @@ def test_partial_retrieval_warns_and_downloads_recovered_rows(
         rows = list(csv.reader(exported, delimiter="\t"))
     assert rows == [["Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
                      "Subscriber User Name or email", "Metric ID", "Metric Name",
-                     "Initiating User ID", "Initiating User Name", "Event ID", "Action",
+                     "Initiating User ID", "Initiating User Name", "Action",
                      "Definition ID", "Definition Name", "Datasource ID", "Subpage",
                      "Embedding Web Component"], expected]
     page.set_viewport_size({"width": 320, "height": 800})
@@ -199,7 +199,7 @@ def test_sparse_upstream_row_renders_literal_text_and_preserves_download(
     }), raw=True)
     open_form(page, live_server)
     data = submit(page, live_server)
-    expected = ["", EVENT_TYPE, marker, "", "", "", "", "", "", "", "", "", "", "", "", ""]
+    expected = ["", EVENT_TYPE, marker, "", "", "", "", "", "", "", "", "", "", "", ""]
     assert data["retrieval_complete"] is True
     assert data["events_data"][0]["subscription_operation"] == marker
     expect(page.locator("#eventsTable tbody tr")).to_have_count(1)
@@ -224,7 +224,7 @@ def test_expanded_table_fields_are_literal_and_match_outputs(
     """All appended values remain inert text across the connected workflow."""
     page, _ = offline_page
     marker = '<svg onload="window.expandedExecuted=true"></svg>'
-    values = [f"{label}: {marker}" for label in ["event", "action", "definition", "name",
+    values = [f"{label}: {marker}" for label in ["action", "definition", "name",
                                                "datasource", "subpage", "embedding"]]
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
     activity_upstream.download_responses["/0"] = http_response(json.dumps({
@@ -232,16 +232,18 @@ def test_expanded_table_fields_are_literal_and_match_outputs(
         "subscriptionOperation": "subscribe", "actorUserLuid": "actor",
         "initiatingUserLuid": "not-the-actor", "subscriberUserLuid": "subscriber",
         "scopedMetricId": "metric", "metricName": "Recorded metric",
-        "eventId": values[0], "action": values[1], "definitionId": values[2],
-        "definitionName": values[3], "dataSourceId": values[4], "subpage": values[5],
-        "embeddingWebComponent": values[6],
+        "eventId": f"event: {marker}", "action": values[0], "definitionId": values[1],
+        "definitionName": values[2], "dataSourceId": values[3], "subpage": values[4],
+        "embeddingWebComponent": values[5],
     }), raw=True)
     open_form(page, live_server)
     data = submit(page, live_server)
     expected = ["2026-01-01T01:00:00+00:00", EVENT_TYPE, "subscribe", "subscriber", "",
                 "metric", "Recorded metric", "actor", "", *values]
+    assert data["events_data"] == [dict(zip(EVENT_FIELDS, expected))]
+    assert page.evaluate("window.tcmEventsData") == data["events_data"]
     assert page.locator("#eventsTable thead th").all_text_contents() == TABLE_HEADERS
-    expect(page.locator('#eventsTable thead th[scope="col"]')).to_have_count(7)
+    expect(page.locator('#eventsTable thead th[scope="col"]')).to_have_count(6)
     assert page.locator("#eventsTable tbody tr td").all_text_contents() == expected
     expect(page.locator("#copyResults svg")).to_have_count(0)
     assert page.evaluate("typeof window.expandedExecuted") == "undefined"
@@ -275,7 +277,7 @@ def test_browser_tsv_preserves_special_characters_in_legacy_and_new_fields(
     open_form(page, live_server)
     data = submit(page, live_server)
     expected = ["", EVENT_TYPE, value, "", "", "", value, "", "",
-                value, value, value, value, value, value, value]
+                value, value, value, value, value, value]
     with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as exported:
         server_rows = list(csv.reader(exported, delimiter="\t"))
     assert server_rows == [DOWNLOAD_HEADERS, expected]
@@ -291,11 +293,11 @@ def test_unsorted_events_preview_100_but_export_and_extract_all_101(
     times = ["", "2026-01-01T00:50:00+00:00", "2026-01-01T00:50:00+00:00",
              *[f"2026-01-01T00:{minute:02d}:00Z" for minute in range(49)],
              *[f"2026-01-01T01:{minute:02d}:00Z" for minute in range(49)]]
-    events = [{"eventType": EVENT_TYPE, "eventId": f"event-{index}", "eventTime": time,
-               "action": None} for index, time in enumerate(times)]
+    events = [{"eventType": EVENT_TYPE, "action": f"action-{index}", "eventTime": time}
+              for index, time in enumerate(times)]
     del events[0]["eventTime"]
-    expected_source = [[time, EVENT_TYPE, "", "", "", "", "", "", "", f"event-{index}",
-                        "", "", "", "", "", ""] for index, time in enumerate(times)]
+    expected_source = [[time, EVENT_TYPE, "", "", "", "", "", "", "", f"action-{index}",
+                        "", "", "", "", ""] for index, time in enumerate(times)]
     expected_sorted = [*reversed(expected_source[52:]), expected_source[1], expected_source[2],
                        *reversed(expected_source[3:52]), expected_source[0]]
     assert len(events) == len(expected_sorted) == 101
@@ -335,13 +337,13 @@ def test_timestamp_instant_order_matches_table_and_both_exports(
 ) -> None:
     """Exercise actual source text, independent expected order, and every output boundary."""
     page, _ = offline_page
-    events = [{"eventType": EVENT_TYPE, "eventId": f"event-{index}", "eventTime": time}
+    events = [{"eventType": EVENT_TYPE, "action": f"action-{index}", "eventTime": time}
               for index, time in enumerate(times)]
     for event in events:
         if event["eventTime"] is None:
             del event["eventTime"]
     source = [[time if isinstance(time, str) else "" if time is None else json.dumps(time),
-               EVENT_TYPE, "", "", "", "", "", "", "", f"event-{index}", "", "", "", "", "", ""]
+               EVENT_TYPE, "", "", "", "", "", "", "", f"action-{index}", "", "", "", "", ""]
               for index, time in enumerate(times)]
     expected = [source[index] for index in order]
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]

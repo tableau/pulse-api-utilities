@@ -102,7 +102,7 @@ def test_malformed_records_retain_siblings_and_taint_only_file_owners(
     assert data["retrieval_ranges"][2]["warnings"] == []
     assert exported_rows(offline, data)[1:] == [
         ["2026-01-01T01:00:00Z", EVENT_TYPE, "subscribe", "actor", "", "metric",
-         "Synthetic metric", "actor", "", "", "", "", "", "", "", ""],
+         "Synthetic metric", "actor", "", "", "", "", "", "", ""],
     ] * 2
 
 
@@ -133,32 +133,32 @@ def test_structured_scalar_fields_are_rejected_before_fallback(
 
 @pytest.mark.parametrize("fields, expected", [
     ({"eventType": EVENT_TYPE},
-     ["", EVENT_TYPE, "", "", "", "", "", "", "", "", "", "", "", "", "", ""]),
+     ["", EVENT_TYPE, "", "", "", "", "", "", "", "", "", "", "", "", ""]),
     ({"eventType": EVENT_TYPE, "eventTime": None, "actorUserLuid": None,
       "scopedMetricId": None, "subscriptionOperation": None, "eventId": None,
       "subscriberUserLuid": None, "metricName": None, "action": None,
       "definitionId": None, "definitionName": None, "dataSourceId": None,
       "subpage": None, "embeddingWebComponent": None},
-     ["", EVENT_TYPE, "", "", "", "", "", "", "", "", "", "", "", "", "", ""]),
+     ["", EVENT_TYPE, "", "", "", "", "", "", "", "", "", "", "", "", ""]),
     ({"eventType": EVENT_TYPE, "actorUserLuid": "actor", "initiatingUserLuid": "not-actor",
       "targetUserLuid": "target", "timestamp": "alias-time"},
      ["alias-time", EVENT_TYPE, "", "target", "", "", "", "actor", "",
-      "", "", "", "", "", "", ""]),
+      "", "", "", "", "", ""]),
     ({"eventType": EVENT_TYPE, "actorUserLuid": "actor", "createdAt": "created-time"},
      ["created-time", EVENT_TYPE, "", "actor", "", "", "", "actor", "",
-      "", "", "", "", "", "", ""]),
+      "", "", "", "", "", ""]),
     ({"eventType": EVENT_TYPE, "time": "last-time", "actorUserLuid": "actor",
       "subscriberUserLuid": "subscriber", "targetUserLuid": "target"},
      ["last-time", EVENT_TYPE, "", "subscriber", "", "", "", "actor", "",
-      "", "", "", "", "", "", ""]),
+      "", "", "", "", "", ""]),
     ({"eventType": EVENT_TYPE, "eventTime": 0, "actorUserLuid": False,
        "subscriberUserLuid": 123, "subscriptionOperation": True, "eventId": False,
        "metricName": 0, "action": False, "definitionId": 0, "definitionName": True,
        "dataSourceId": 123, "subpage": False, "embeddingWebComponent": 0},
      ["0", EVENT_TYPE, "true", "123", "", "", "0", "false", "",
-      "false", "false", "0", "true", "123", "false", "0"]),
+      "false", "0", "true", "123", "false", "0"]),
 ])
-def test_sparse_and_scalar_records_preserve_explicit_sixteen_column_values(
+def test_sparse_and_scalar_records_preserve_explicit_fifteen_column_values(
     offline: OfflineSafety, activity_upstream: ActivityUpstream,
     fields: dict[str, Any], expected: list[str],
 ) -> None:
@@ -175,7 +175,7 @@ def test_sparse_and_scalar_records_preserve_explicit_sixteen_column_values(
         "event_time", "event_type", "subscription_operation", "subscriber_user_id",
         "subscriber_user_name", "metric_id", "metric_name", "initiating_user_id",
         "initiating_user_name",
-        "event_id", "action", "definition_id", "definition_name", "datasource_id",
+        "action", "definition_id", "definition_name", "datasource_id",
         "subpage", "embedding_web_component",
     ], expected))
     assert exported_rows(offline, data)[1:] == [expected]

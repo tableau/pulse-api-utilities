@@ -20,14 +20,14 @@ HEADERS: list[str] = [
     "Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
     "Subscriber User Name or email", "Metric ID", "Metric Name",
     "Initiating User ID", "Initiating User Name",
-    "Event ID", "Action", "Definition ID", "Definition Name", "Datasource ID",
+    "Action", "Definition ID", "Definition Name", "Datasource ID",
     "Subpage", "Embedding Web Component",
 ]
 EVENT_FIELDS: list[str] = [
     "event_time", "event_type", "subscription_operation", "subscriber_user_id",
     "subscriber_user_name", "metric_id", "metric_name", "initiating_user_id",
     "initiating_user_name",
-    "event_id", "action", "definition_id", "definition_name", "datasource_id",
+    "action", "definition_id", "definition_name", "datasource_id",
     "subpage", "embedding_web_component",
 ]
 PAYLOAD: dict[str, str] = {
@@ -162,13 +162,13 @@ def test_subscription_route_results_and_real_tsv(
     expected_rows: list[list[str]] = [
         ["2026-01-02T01:00:00Z", "metric_subscription_change", "subscribe", "subscriber",
          "subscriber@example.invalid", "direct", "Direct revenue", "actor", "actor@example.invalid",
-         "", "", "", "", "", "", ""],
+         "", "", "", "", "", ""],
         ["2026-01-02T02:00:00Z", "metric_subscription_change", "unsubscribe", "target",
          "target@example.invalid", "scoped", "Definition revenue (Scoped)", "actor",
-         "actor@example.invalid", "", "", "", "", "", "", ""],
+         "actor@example.invalid", "", "", "", "", "", ""],
         ["2026-01-02T03:00:00Z", "metric_subscription_change", "subscribe", "actor",
          "actor@example.invalid", "direct", "Direct revenue", "actor", "actor@example.invalid",
-         "", "", "", "", "", "", ""],
+         "", "", "", "", "", ""],
     ]
     assert data["events_data"] == [dict(zip(EVENT_FIELDS, row)) for row in expected_rows]
     assert Path(data["csv_file"]).name == data["csv_file"]
@@ -222,11 +222,11 @@ def test_subscription_route_preserves_rows_when_name_lookups_fail(
             data["unique_users"], data["unique_metrics"]) == (1, 0, 3, 3, 2)
     expected_rows: list[list[str]] = [
         ["2026-01-02T01:00:00Z", "metric_subscription_change", "subscribe", "subscriber",
-         "", "direct", "", "actor", "", "", "", "", "", "", "", ""],
+         "", "direct", "", "actor", "", "", "", "", "", "", ""],
         ["2026-01-02T02:00:00Z", "metric_subscription_change", "unsubscribe", "target",
-         "", "scoped", "", "actor", "", "", "", "", "", "", "", ""],
+         "", "scoped", "", "actor", "", "", "", "", "", "", ""],
         ["2026-01-02T03:00:00Z", "metric_subscription_change", "subscribe", "actor",
-         "", "direct", "", "actor", "", "", "", "", "", "", "", ""],
+         "", "direct", "", "actor", "", "", "", "", "", "", ""],
     ]
     assert data["events_data"] == [dict(zip(EVENT_FIELDS, row)) for row in expected_rows]
     assert {
@@ -289,7 +289,6 @@ def test_extraction_schema_and_rows_without_native_execution(
         ("Metric Name", "text", "metric_name"),
         ("Initiating User ID", "text", "initiating_user_id"),
         ("Initiating User Name", "text", "initiating_user_name"),
-        ("Event ID", "text", "event_id"),
         ("Action", "text", "action"),
         ("Definition ID", "text", "definition_id"),
         ("Definition Name", "text", "definition_name"),
@@ -345,25 +344,29 @@ def test_source_names_stay_per_row_across_route_tsv_and_extraction(
     expected_rows = [
         ["2026-01-02T01:00:00Z", "metric_subscription_change", "subscribe", "subscriber",
          "subscriber@example.invalid", "scoped", 'Historical\tmetric\n"one"', "actor",
-         "actor@example.invalid", "event-1", "add", "definition",
+         "actor@example.invalid", "add", "definition",
          'Historical\tdefinition\n"one"', "datasource-1", "overview", "tableau-pulse"],
         ["2026-01-02T02:00:00Z", "metric_subscription_change", "unsubscribe", "target",
          "target@example.invalid", "scoped", "Historical metric two", "actor",
-         "actor@example.invalid", "event-2", "remove", "definition",
+         "actor@example.invalid", "remove", "definition",
          "Historical definition two", "", "", ""],
         ["2026-01-02T03:00:00Z", "metric_subscription_change", "", "actor",
          "actor@example.invalid", "scoped", "" if lookup_fails else "Definition revenue (Scoped)",
-         "actor", "actor@example.invalid", "", "", "definition", "Definition revenue", "", "", ""],
+         "actor", "actor@example.invalid", "", "definition", "Definition revenue", "", "", ""],
         ["2026-01-02T04:00:00Z", "metric_subscription_change", "", "", "", "", "", "", "",
-         "", "", "definition", "Definition revenue", "", "", ""],
+         "", "definition", "Definition revenue", "", "", ""],
     ]
     expected = [dict(zip(EVENT_FIELDS, row)) for row in expected_rows]
+    assert all("event_id" not in row and "eventId" not in row for row in data["events_data"])
     assert data["events_data"] == expected
     assert len(successful_extraction) == 1
     assert successful_extraction[0][0] == expected
     with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as export:
         assert list(csv.reader(export, delimiter="\t")) == [HEADERS, *reversed(expected_rows)]
     assert data["published_datasources"] == []
+    raw = (offline.output / data["output_file"]).read_text()
+    assert '"eventId": "event-1"' in raw
+    assert '"eventId": "event-2"' in raw
     assert sum("/pulse/definitions?" in cast(str, request.url) for request in upstream) == 1
 
 
@@ -399,9 +402,9 @@ def test_unknown_metric_details_fall_back_to_available_definition(
     assert data["success"] is data["retrieval_complete"] is True
     expected_rows = [
         ["", "metric_subscription_change", "", "", "", "scoped", "Definition revenue (Scoped)",
-         "", "", "", "", "definition", "Definition revenue", "", "", ""],
+         "", "", "", "definition", "Definition revenue", "", "", ""],
         ["", "metric_subscription_change", "", "", "", "scoped", "Definition revenue (Scoped)",
-         "", "", "", "", "", "", "", "", ""],
+         "", "", "", "", "", "", "", ""],
     ]
     expected = [dict(zip(EVENT_FIELDS, row)) for row in expected_rows]
     assert data["events_data"] == expected
@@ -441,9 +444,9 @@ def test_unavailable_lookup_names_are_blank_without_inferred_associations(
     assert data["retrieval_complete"] is True
     expected_rows = [
         ["", "metric_subscription_change", "", "", "", "scoped", "", "", "",
-         "", "", "definition", "", "", "", ""],
+         "", "definition", "", "", "", ""],
         ["", "metric_subscription_change", "", "", "", "scoped", "", "", "",
-         "", "", "", "", "", "", ""],
+         "", "", "", "", "", ""],
     ]
     expected = [dict(zip(EVENT_FIELDS, row)) for row in expected_rows]
     assert data["events_data"] == expected
