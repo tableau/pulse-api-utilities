@@ -393,6 +393,25 @@ def test_rejected_acknowledgement_clears_stale_results_and_shows_real_400(
     assert offline.violations == []
 
 
+def test_date_validation_failure_shows_validation_heading(
+    offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
+) -> None:
+    """Exercise the real date rejection without browser required-field validation."""
+    page, _ = offline_page
+    open_form(page, live_server)
+    page.locator("#tcm_start_date").fill("")
+    page.locator("#tcmLogsForm").evaluate("form => form.noValidate = true")
+    with page.expect_response(f"{live_server}/tcm-activity-logs") as pending:
+        page.locator('#tcmLogsForm button[type="submit"]').click()
+    assert pending.value.status == 400
+    expect(page.locator("#progress")).to_contain_text("TCM request validation failed")
+    expect(page.locator("#copyResults")).to_contain_text(
+        "Custom date range requires both start and end dates",
+    )
+    expect(page.locator("#eventsTable")).to_have_count(0)
+    assert list(offline.output.iterdir()) == []
+
+
 @pytest.mark.parametrize("failure", ["pagination", "download"])
 def test_partial_retrieval_warns_and_downloads_recovered_rows(
     offline_page: tuple[Page, list[str]], live_server: str,

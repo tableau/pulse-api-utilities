@@ -45,13 +45,14 @@ def unsafe_effects(offline: OfflineSafety, monkeypatch: pytest.MonkeyPatch) -> l
     return effects
 
 
+@pytest.mark.parametrize("publishing", [True, "on"])
 @pytest.mark.parametrize("acknowledgement", [
     {}, {"acknowledge_replacement": False}, {"acknowledge_replacement": None},
     {"acknowledge_replacement": "true"}, {"acknowledge_replacement": 1},
 ], ids=["missing", "false", "null", "string", "number"])
 def test_publishing_requires_literal_true_acknowledgement_before_any_effects(
     offline: OfflineSafety, monkeypatch: pytest.MonkeyPatch,
-    acknowledgement: dict[str, Any],
+    acknowledgement: dict[str, Any], publishing: bool | str,
 ) -> None:
     """Reject unacknowledged replacement before authentication or output creation."""
     calls: list[requests.PreparedRequest] = []
@@ -75,7 +76,7 @@ def test_publishing_requires_literal_true_acknowledgement_before_any_effects(
         monkeypatch.setattr(offline.app, name, partial(capture_effect, effect_name=name))
 
     response = offline.app.app.test_client().post(
-        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": True, **acknowledgement},
+        "/tcm-activity-logs", json={**PAYLOAD, "publish_datasources": publishing, **acknowledgement},
     )
     data = response.get_json()
     assert response.status_code == 400, (
@@ -586,11 +587,11 @@ def test_zero_rows_after_download_cannot_start_extraction(
 
 
 @pytest.mark.parametrize("publish, expected", [
-    (False, "not_requested"), (True, "succeeded"),
+    (False, "not_requested"), (True, "succeeded"), ("on", "succeeded"),
 ])
 def test_complete_nonempty_outcome(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
-    publish: bool, expected: str,
+    publish: bool | str, expected: str,
 ) -> None:
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
     extracted: list[Any] = []
@@ -787,6 +788,41 @@ def test_attempted_stage_failure_retains_complete_rows_and_exports_without_retry
         assert "unchanged" not in data["publication_message"].lower()
     else:
         assert "Remote outcome is unknown" not in data["publication_message"]
+
+
+@pytest.mark.parametrize("dates", [
+    {"start_date": ""}, {"end_date": ""}, {"start_date": "not-a-date"},
+])
+def test_invalid_dates_rejected_before_effects(offline: OfflineSafety, dates: dict[str, str]) -> None:
+    response = offline.app.app.test_client().post(
+        "/tcm-activity-logs", json={**PAYLOAD, **dates},
+    )
+    assert response.status_code == 400
+    assert response.get_json()["success"] is False
+    assert list(offline.output.iterdir()) == []
+
+
+@pytest.mark.parametrize("publishing", [True, "on"])
+def test_absent_extract_result_retains_activity_without_publication(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream,
+    monkeypatch: pytest.MonkeyPatch, unsafe_effects: list[str], publishing: bool | str,
+) -> None:
+    activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", lambda *args: None)
+    data = request_activity_report(
+        offline, publish_datasources=publishing, acknowledge_replacement=True,
+    )
+    assert data["retrieval_complete"] is True
+    assert len(data["events_data"]) == 1
+    assert len(exported_rows(offline, data)) == 2
+    assert (offline.output / data["output_file"]).is_file()
+    assert data["publication_status"] == "failed"
+    assert "extraction failed" in data["publication_message"]
+    assert "invalid result" in data["publication_message"]
+    assert "Remote outcome is unknown" not in data["publication_message"]
+    assert data["hyper_file"] is None
+    assert data["published_datasources"] == unsafe_effects == []
 
 
 def test_native_unavailable_is_blocked_with_reason(

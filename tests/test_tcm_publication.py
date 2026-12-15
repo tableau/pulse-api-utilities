@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import cast
 from urllib.parse import parse_qs, urlsplit
+import xml.etree.ElementTree as ET
 
 import pytest
 import requests
@@ -14,7 +15,14 @@ from tcm_test_support import http_response
 pytestmark = pytest.mark.backend
 
 
-def test_real_publication_requests_overwrite_for_existing_datasource(offline: OfflineSafety) -> None:
+@pytest.mark.parametrize("datasource_name", [
+    "TCM Activity - Subscription Events", "O'Brien - Subscription Events",
+    "R&D - Subscription Events",
+    "Victim'><project id='other'/></datasource><datasource name='Decoy - Subscription Events",
+])
+def test_real_publication_requests_overwrite_for_existing_datasource(
+    offline: OfflineSafety, datasource_name: str,
+) -> None:
     """Exercise the real publisher against a synthetic server requiring overwrite opt-in."""
     extract = offline.output / "synthetic.hyper"
     extract.write_bytes(b"synthetic extract bytes; not a native Hyper file")
@@ -49,7 +57,7 @@ def test_real_publication_requests_overwrite_for_existing_datasource(offline: Of
     offline.dispatch = dispatch
     result = publish_hyper_file(
         "https://tableau.invalid", "site", "synthetic-auth", "Synthetic project",
-        "TCM Activity - Subscription Events", str(extract),
+        datasource_name, str(extract),
     )
     assert result["success"] is True, result
     assert result["datasource_id"] == "existing-datasource"
@@ -57,6 +65,14 @@ def test_real_publication_requests_overwrite_for_existing_datasource(offline: Of
     assert parse_qs(urlsplit(cast(str, posts[0].url)).query) == {"overwrite": ["true"]}
     assert posts[0].headers["X-Tableau-Auth"] == "synthetic-auth"
     body = cast(bytes, posts[0].body)
-    assert b"TCM Activity - Subscription Events" in body
-    assert b"<project id='project' />" in body
+    xml = body.split(b"\r\n\r\n", 1)[1].split(b"\r\n------WebKit", 1)[0]
+    root = ET.fromstring(xml)
+    assert root.tag == "tsRequest"
+    assert len(root) == 1
+    datasource = root[0]
+    assert datasource.tag == "datasource"
+    assert datasource.attrib == {"name": datasource_name}
+    assert len(datasource) == 1
+    assert datasource[0].tag == "project"
+    assert datasource[0].attrib == {"id": "project"}
     assert extract.read_bytes() in body

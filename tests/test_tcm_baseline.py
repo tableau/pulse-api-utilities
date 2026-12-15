@@ -243,6 +243,7 @@ def test_all_seven_credentials_required_before_remote_work(offline: OfflineSafet
     """Verify omitting any required credential produces the validation error."""
     payload: dict[str, str] = {**PAYLOAD, missing: ""}
     response = offline.app.app.test_client().post("/tcm-activity-logs", json=payload)
+    assert response.status_code == 400
     data: dict[str, Any] = response.get_json()
     assert data["success"] is False
     assert data["error"] == "Missing required fields: all TCM and Tableau credentials are required"

@@ -72,6 +72,8 @@ previous artifacts.
   `overwrite=true`, the selected target, and synthetic extract bytes through controlled
   HTTP responses, including a simulated existing-datasource rejection without the flag.
   This does not publish remotely or establish live datasource identity preservation.
+  Parsed outgoing XML checks keep special characters and injection-shaped names
+  literal, with exactly one datasource and the selected project.
 - [TCM completeness](tests/test_tcm_completeness.py): pagination, date chunks,
   downloads, record validation, and Enrichment failures through the real Flask route.
   Partial results report retrieval completeness and publication status; incomplete
@@ -116,6 +118,9 @@ dependencies, so the environment is not fully transitively locked.
 Publishing callers of `POST /tcm-activity-logs` must now send
 `acknowledge_replacement: true` as a JSON boolean. Missing or other values return
 HTTP 400 before external calls. Nonpublishing requests need no acknowledgement.
+The legacy publishing value `"on"` requires the same literal boolean acknowledgement.
+Missing credentials and missing/invalid custom dates also return HTTP 400 rather
+than HTTP 200, so the browser identifies these as request validation failures.
 The browser asks for confirmation of the target and scope before sending this flag;
 cancellation sends no request and preserves previous results.
 For the default date range, confirmation names the submitted Last 7 Days rule;
@@ -131,3 +136,8 @@ remote publication failure can leave the remote outcome unknown and must be
 verified before retrying. Extraction failures do not imply an unknown remote
 outcome because no publication was attempted. These web
 guards do not apply to the separate `tcm_activity_cli.py` utility.
+
+An absent (`None`) extraction result is treated as extraction failure before its
+fields are read. Retrieved Activity Events and downloads remain available, and
+publication is not attempted. This does not provide general validation of malformed
+helper results or directly exercise the defensive terminal publication branch.

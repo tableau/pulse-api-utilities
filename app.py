@@ -1317,12 +1317,10 @@ def publish_hyper_file(server_url, site_id, auth_token, project_name, datasource
         publish_url = f"{server_url}/api/{api_version}/sites/{site_id}/datasources?overwrite=true"
         
         # Create the XML payload
-        xml_payload = f"""<?xml version='1.0' encoding='UTF-8'?>
-<tsRequest>
-    <datasource name='{datasource_name}'>
-        <project id='{project_id}' />
-    </datasource>
-</tsRequest>"""
+        xml_root = ET.Element('tsRequest')
+        datasource = ET.SubElement(xml_root, 'datasource', name=datasource_name)
+        ET.SubElement(datasource, 'project', id=project_id)
+        xml_payload = ET.tostring(xml_root, encoding='utf-8', xml_declaration=True)
         
         # Read the Hyper file
         with open(hyper_file_path, 'rb') as f:
@@ -1338,7 +1336,7 @@ def publish_hyper_file(server_url, site_id, auth_token, project_name, datasource
         body_parts.append(b'Content-Disposition: form-data; name="request_payload"')
         body_parts.append(b'Content-Type: text/xml')
         body_parts.append(b'')
-        body_parts.append(xml_payload.encode('utf-8'))
+        body_parts.append(xml_payload)
         
         # Part 2: Hyper file
         body_parts.append(f'--{boundary}'.encode())
@@ -3722,7 +3720,7 @@ def tcm_activity_logs():
                 return jsonify({
                     'success': False,
                     'error': 'Custom date range requires both start and end dates'
-                })
+                }), 400
             
             try:
                 target_start_date = datetime.strptime(start_date_str, '%Y-%m-%d')
@@ -3732,14 +3730,14 @@ def tcm_activity_logs():
                 return jsonify({
                     'success': False,
                     'error': f'Invalid date format: {str(e)}'
-                })
+                }), 400
         
         # Validate required fields
         if not all([tcm_uri, pat_token, site_luid, tableau_server, tableau_site_id, tableau_pat_name, tableau_pat_token]):
             return jsonify({
                 'success': False,
                 'error': 'Missing required fields: all TCM and Tableau credentials are required'
-            })
+            }), 400
         
         results.append({'success': True, 'message': f'🚀 Starting Tableau Cloud Manager activity log retrieval...'})
         results.append({'success': True, 'message': f'📊 Site LUID: {site_luid}'})
@@ -4364,6 +4362,9 @@ def tcm_activity_logs():
                 )
             except Exception as e:
                 hyper_result = {'success': False, 'error': str(e)}
+
+            if hyper_result is None:
+                hyper_result = {'success': False, 'error': 'Hyper extraction returned an invalid result'}
             
             print(f"DEBUG: Hyper result: {hyper_result}")
             
