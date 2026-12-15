@@ -12,6 +12,7 @@ import pytest
 import requests
 
 from conftest import OfflineSafety
+from tcm_test_support import http_response
 
 pytestmark = pytest.mark.backend
 
@@ -19,11 +20,15 @@ HEADERS: list[str] = [
     "Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
     "Subscriber User Name or email", "Metric ID", "Metric Name",
     "Initiating User ID", "Initiating User Name",
+    "Event ID", "Action", "Definition ID", "Definition Name", "Datasource ID",
+    "Subpage", "Embedding Web Component",
 ]
 EVENT_FIELDS: list[str] = [
     "event_time", "event_type", "subscription_operation", "subscriber_user_id",
     "subscriber_user_name", "metric_id", "metric_name", "initiating_user_id",
     "initiating_user_name",
+    "event_id", "action", "definition_id", "definition_name", "datasource_id",
+    "subpage", "embedding_web_component",
 ]
 PAYLOAD: dict[str, str] = {
     "tcm_uri": "https://tcm.invalid", "pat_token": "synthetic-tcm-pat",
@@ -156,12 +161,14 @@ def test_subscription_route_results_and_real_tsv(
             data["unique_users"], data["unique_metrics"]) == (1, 0, 3, 3, 2)
     expected_rows: list[list[str]] = [
         ["2026-01-02T01:00:00Z", "metric_subscription_change", "subscribe", "subscriber",
-         "subscriber@example.invalid", "direct", "Direct revenue", "actor", "actor@example.invalid"],
+         "subscriber@example.invalid", "direct", "Direct revenue", "actor", "actor@example.invalid",
+         "", "", "", "", "", "", ""],
         ["2026-01-02T02:00:00Z", "metric_subscription_change", "unsubscribe", "target",
          "target@example.invalid", "scoped", "Definition revenue (Scoped)", "actor",
-         "actor@example.invalid"],
+         "actor@example.invalid", "", "", "", "", "", "", ""],
         ["2026-01-02T03:00:00Z", "metric_subscription_change", "subscribe", "actor",
-         "actor@example.invalid", "direct", "Direct revenue", "actor", "actor@example.invalid"],
+         "actor@example.invalid", "direct", "Direct revenue", "actor", "actor@example.invalid",
+         "", "", "", "", "", "", ""],
     ]
     assert data["events_data"] == [dict(zip(EVENT_FIELDS, row)) for row in expected_rows]
     assert Path(data["csv_file"]).name == data["csv_file"]
@@ -215,11 +222,11 @@ def test_subscription_route_preserves_rows_when_name_lookups_fail(
             data["unique_users"], data["unique_metrics"]) == (1, 0, 3, 3, 2)
     expected_rows: list[list[str]] = [
         ["2026-01-02T01:00:00Z", "metric_subscription_change", "subscribe", "subscriber",
-         "", "direct", "", "actor", ""],
+         "", "direct", "", "actor", "", "", "", "", "", "", "", ""],
         ["2026-01-02T02:00:00Z", "metric_subscription_change", "unsubscribe", "target",
-         "", "scoped", "", "actor", ""],
+         "", "scoped", "", "actor", "", "", "", "", "", "", "", ""],
         ["2026-01-02T03:00:00Z", "metric_subscription_change", "subscribe", "actor",
-         "", "direct", "", "actor", ""],
+         "", "direct", "", "actor", "", "", "", "", "", "", "", ""],
     ]
     assert data["events_data"] == [dict(zip(EVENT_FIELDS, row)) for row in expected_rows]
     assert {
@@ -282,9 +289,125 @@ def test_extraction_schema_and_rows_without_native_execution(
         ("Metric Name", "text", "metric_name"),
         ("Initiating User ID", "text", "initiating_user_id"),
         ("Initiating User Name", "text", "initiating_user_name"),
+        ("Event ID", "text", "event_id"),
+        ("Action", "text", "action"),
+        ("Definition ID", "text", "definition_id"),
+        ("Definition Name", "text", "definition_name"),
+        ("Datasource ID", "text", "datasource_id"),
+        ("Subpage", "text", "subpage"),
+        ("Embedding Web Component", "text", "embedding_web_component"),
     ]
     assert Path(path).parent == offline.output
     assert data["hyper_file"] == Path(path).name
+    assert data["published_datasources"] == []
+
+
+@pytest.mark.parametrize("lookup_fails", [False, True], ids=["lookup-ok", "lookup-failed"])
+def test_source_names_stay_per_row_across_route_tsv_and_extraction(
+    offline: OfflineSafety, upstream: list[requests.PreparedRequest],
+    successful_extraction: list[tuple[Any, ...]], lookup_fails: bool,
+) -> None:
+    """Historical source names survive shared metric IDs, lookup failures, and TSV quoting."""
+    dispatch = offline.dispatch
+    assert dispatch is not None
+    events = [
+        {"eventType": "metric_subscription_change", "eventTime": "2026-01-02T01:00:00Z",
+         "actorUserLuid": "actor", "initiatingUserLuid": "source-initiator",
+         "subscriberUserLuid": "subscriber", "scopedMetricId": "scoped",
+         "subscriptionOperation": "subscribe", "eventId": "event-1", "action": "add",
+         "metricName": 'Historical\tmetric\n"one"', "definitionId": "definition",
+         "definitionName": 'Historical\tdefinition\n"one"', "dataSourceId": "datasource-1",
+         "subpage": "overview", "embeddingWebComponent": "tableau-pulse"},
+        {"eventType": "metric_subscription_change", "eventTime": "2026-01-02T02:00:00Z",
+         "actorUserLuid": "actor", "targetUserLuid": "target", "scopedMetricId": "scoped",
+         "subscriptionOperation": "unsubscribe", "eventId": "event-2", "action": "remove",
+         "metricName": "Historical metric two", "definitionId": "definition",
+         "definitionName": "Historical definition two"},
+        {"eventType": "metric_subscription_change", "eventTime": "2026-01-02T03:00:00Z",
+         "actorUserLuid": "actor", "scopedMetricId": "scoped", "definitionId": "definition"},
+        {"eventType": "metric_subscription_change", "eventTime": "2026-01-02T04:00:00Z",
+         "definitionId": "definition"},
+    ]
+
+    def source_dispatch(request: requests.PreparedRequest) -> requests.Response | None:
+        if request.url == "https://download.invalid/log.ndjson":
+            return http_response("\n".join(json.dumps(event) for event in events), raw=True)
+        if lookup_fails and request.url == "https://tableau.invalid/api/-/pulse/metrics/scoped":
+            return http_response("unavailable", 503)
+        return dispatch(request)
+
+    offline.dispatch = source_dispatch
+    response = offline.app.app.test_client().post("/tcm-activity-logs", json=PAYLOAD)
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    assert data["retrieval_complete"] is True
+    expected_rows = [
+        ["2026-01-02T01:00:00Z", "metric_subscription_change", "subscribe", "subscriber",
+         "subscriber@example.invalid", "scoped", 'Historical\tmetric\n"one"', "actor",
+         "actor@example.invalid", "event-1", "add", "definition",
+         'Historical\tdefinition\n"one"', "datasource-1", "overview", "tableau-pulse"],
+        ["2026-01-02T02:00:00Z", "metric_subscription_change", "unsubscribe", "target",
+         "target@example.invalid", "scoped", "Historical metric two", "actor",
+         "actor@example.invalid", "event-2", "remove", "definition",
+         "Historical definition two", "", "", ""],
+        ["2026-01-02T03:00:00Z", "metric_subscription_change", "", "actor",
+         "actor@example.invalid", "scoped", "" if lookup_fails else "Definition revenue (Scoped)",
+         "actor", "actor@example.invalid", "", "", "definition", "Definition revenue", "", "", ""],
+        ["2026-01-02T04:00:00Z", "metric_subscription_change", "", "", "", "", "", "", "",
+         "", "", "definition", "Definition revenue", "", "", ""],
+    ]
+    expected = [dict(zip(EVENT_FIELDS, row)) for row in expected_rows]
+    assert data["events_data"] == expected
+    assert len(successful_extraction) == 1
+    assert successful_extraction[0][0] == expected
+    with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as export:
+        assert list(csv.reader(export, delimiter="\t")) == [HEADERS, *reversed(expected_rows)]
+    assert data["published_datasources"] == []
+    assert sum("/pulse/definitions?" in cast(str, request.url) for request in upstream) == 1
+
+
+@pytest.mark.parametrize("lookup_name", [None, "Unknown"], ids=["null", "unknown"])
+def test_unavailable_lookup_names_are_blank_without_inferred_associations(
+    offline: OfflineSafety, upstream: list[requests.PreparedRequest],
+    successful_extraction: list[tuple[Any, ...]], lookup_name: str | None,
+) -> None:
+    """Lookup placeholders are not names, and metric details cannot invent source IDs."""
+    dispatch = offline.dispatch
+    assert dispatch is not None
+    events = [
+        {"eventType": "metric_subscription_change", "scopedMetricId": "scoped",
+         "definitionId": "definition"},
+        {"eventType": "metric_subscription_change", "scopedMetricId": "scoped"},
+    ]
+
+    def unavailable_names(request: requests.PreparedRequest) -> requests.Response | None:
+        if request.url == "https://download.invalid/log.ndjson":
+            return http_response("\n".join(json.dumps(event) for event in events), raw=True)
+        if request.url == "https://tableau.invalid/api/-/pulse/definitions?page_size=1000":
+            return http_response({"definitions": [
+                {"metadata": {"id": "definition", "name": lookup_name}},
+            ]})
+        return dispatch(request)
+
+    offline.dispatch = unavailable_names
+    response = offline.app.app.test_client().post("/tcm-activity-logs", json=PAYLOAD)
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    assert data["retrieval_complete"] is True
+    expected_rows = [
+        ["", "metric_subscription_change", "", "", "", "scoped", "", "", "",
+         "", "", "definition", "", "", "", ""],
+        ["", "metric_subscription_change", "", "", "", "scoped", "", "", "",
+         "", "", "", "", "", "", ""],
+    ]
+    expected = [dict(zip(EVENT_FIELDS, row)) for row in expected_rows]
+    assert data["events_data"] == expected
+    assert len(successful_extraction) == 1
+    assert successful_extraction[0][0] == expected
+    with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as export:
+        assert list(csv.reader(export, delimiter="\t")) == [HEADERS, *expected_rows]
     assert data["published_datasources"] == []
 
 
@@ -341,6 +464,7 @@ def assert_retained_exports(offline: OfflineSafety, data: dict[str, Any]) -> Non
     assert data["success"] is True
     assert data["summary"] == "Downloaded 1 logs, analyzed 3 events"
     assert len(data["events_data"]) == data["events_analyzed"] == 3
+    assert all(set(row) == set(EVENT_FIELDS) for row in data["events_data"])
     with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as export:
         assert list(csv.reader(export, delimiter="\t")) == [
             HEADERS,
