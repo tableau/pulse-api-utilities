@@ -2364,6 +2364,13 @@
                 eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Metric Name</th>';
                 eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Initiating User ID</th>';
                 eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Initiating User Name</th>';
+                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Event ID</th>';
+                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Action</th>';
+                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Definition ID</th>';
+                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Definition Name</th>';
+                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Datasource ID</th>';
+                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Subpage</th>';
+                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Embedding Web Component</th>';
                 eventsTableHTML += '</tr>';
                 eventsTableHTML += '</thead>';
                 eventsTableHTML += '<tbody>';
@@ -2384,6 +2391,13 @@
                     eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.metric_name || '') + '</td>';
                     eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.initiating_user_id || '') + '</td>';
                     eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.initiating_user_name || '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.event_id ?? '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.action ?? '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.definition_id ?? '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.definition_name ?? '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.datasource_id ?? '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.subpage ?? '') + '</td>';
+                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.embedding_web_component ?? '') + '</td>';
                     eventsTableHTML += '</tr>';
                 });
                 
@@ -2919,8 +2933,20 @@
                 'Metric ID',
                 'Metric Name',
                 'Initiating User ID',
-                'Initiating User Name'
+                'Initiating User Name',
+                'Event ID',
+                'Action',
+                'Definition ID',
+                'Definition Name',
+                'Datasource ID',
+                'Subpage',
+                'Embedding Web Component'
             ];
+
+            const encodeField = value => {
+                const text = String(value ?? '');
+                return /[\t\r\n"]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+            };
             
             let csvContent = headers.join('\t') + '\n';
             
@@ -2929,17 +2955,24 @@
             
             sortedEvents.forEach(event => {
                 const row = [
-                    event.event_time || '',
-                    event.event_type || '',
-                    event.subscription_operation || '',
-                    event.subscriber_user_id || '',
-                    event.subscriber_user_name || '',
-                    event.metric_id || '',
-                    event.metric_name || '',
-                    event.initiating_user_id || '',
-                    event.initiating_user_name || ''
+                    event.event_time,
+                    event.event_type,
+                    event.subscription_operation,
+                    event.subscriber_user_id,
+                    event.subscriber_user_name,
+                    event.metric_id,
+                    event.metric_name,
+                    event.initiating_user_id,
+                    event.initiating_user_name,
+                    event.event_id,
+                    event.action,
+                    event.definition_id,
+                    event.definition_name,
+                    event.datasource_id,
+                    event.subpage,
+                    event.embedding_web_component
                 ];
-                csvContent += row.join('\t') + '\n';
+                csvContent += row.map(encodeField).join('\t') + '\n';
             });
             
             // Create and trigger download
