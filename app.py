@@ -3678,6 +3678,20 @@ def export_definitions():
             'error_type': type(e).__name__
         })
 
+def tcm_event_time_sort_key(event):
+    """Sort UTC timestamps newest first at millisecond precision, invalid values last."""
+    value = event.get('event_time', '')
+    if not value.endswith(('Z', '+00:00')):
+        return (1, 0)
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        return (1, 0)
+    epoch = datetime(1970, 1, 1, tzinfo=parsed.tzinfo)
+    milliseconds = (parsed - epoch) // timedelta(milliseconds=1)
+    return (0, -milliseconds)
+
+
 @app.route('/tcm-activity-logs', methods=['POST'])
 def tcm_activity_logs():
     """Fetch Tableau Cloud Manager activity logs for a site"""
@@ -4046,9 +4060,15 @@ def tcm_activity_logs():
                 'subscriber_user_id': subscriber_luid,
                 'subscriber_user_name': '',  # Will be filled after name lookup
                 'metric_id': metric_id,
-                'metric_name': '',  # Will be filled after name lookup
+                'metric_name': event['metricName'],
                 'initiating_user_id': actor_luid,
-                'initiating_user_name': ''  # Will be filled after name lookup
+                'initiating_user_name': '',  # Will be filled after name lookup
+                'action': event['action'],
+                'definition_id': event['definitionId'],
+                'definition_name': event['definitionName'],
+                'datasource_id': event['dataSourceId'],
+                'subpage': event['subpage'],
+                'embedding_web_component': event['embeddingWebComponent']
             })
         
         results.append({'success': True, 'message': f'  Unique users: {len(user_luids)}'})
@@ -4064,6 +4084,7 @@ def tcm_activity_logs():
             pat_name=tableau_pat_name, pat_token=tableau_pat_token
         )
         
+        definition_name_map = {}
         if not tableau_auth['success']:
             results.append({'success': False, 'message': f'  ⚠️  Tableau auth failed: {tableau_auth["error"]}'})
             results.append({'success': True, 'message': '  ℹ️  Continuing with IDs only...'})
@@ -4159,8 +4180,10 @@ def tcm_activity_logs():
                     # Need to get all metrics for each definition
                     # For now, use definition names as metric names
                     for definition in definitions:
-                        definition_id = definition.get('metadata', {}).get('id')
-                        definition_name = definition.get('metadata', {}).get('name')
+                        definition_id = definition.get('metadata', {}).get('id') or definition.get('id')
+                        definition_name = definition.get('metadata', {}).get('name') or definition.get('name')
+                        if definition_id and definition_name and definition_name != 'Unknown':
+                            definition_name_map[definition_id] = definition_name
                         
                         # Get metrics for this definition
                         # Note: We're mapping metric IDs to their definition names
@@ -4203,19 +4226,21 @@ def tcm_activity_logs():
                                 # Try to get name directly from metric data first
                                 metric_name = (metric_data.get('metadata', {}).get('name') or
                                              metric_data.get('name'))
+                                if metric_name == 'Unknown':
+                                    metric_name = ''
                                 
                                 # If no direct name, find the definition name
                                 if not metric_name and def_id and definitions:
                                     for definition in definitions:
                                         def_def_id = definition.get('metadata', {}).get('id') or definition.get('id')
                                         if def_def_id == def_id:
-                                            metric_name = definition.get('metadata', {}).get('name') or definition.get('name', 'Unknown')
+                                            metric_name = definition_name_map.get(def_id, '')
                                             break
                                     else:
                                         if i <= 3:
                                             print(f"DEBUG: Metric {i} - definition {def_id} not found in definitions list")
                                 
-                                if metric_name:
+                                if metric_name and metric_name != 'Unknown':
                                     # Check if it's a scoped metric
                                     filters = metric_data.get('specification', {}).get('filters', [])
                                     if filters:
@@ -4266,11 +4291,34 @@ def tcm_activity_logs():
             
             event['subscriber_user_name'] = user_name_map.get(subscriber_id, '')
             event['initiating_user_name'] = user_name_map.get(initiator_id, '')
-            event['metric_name'] = metric_name_map.get(metric_id, '')
+            event['metric_name'] = event['metric_name'] or metric_name_map.get(metric_id, '')
+            event['definition_name'] = (event['definition_name'] or
+                                        definition_name_map.get(event['definition_id'], ''))
         
         results.append({'success': True, 'message': f'  ✅ Enriched {len(enriched_events)} events'})
         
         # Step 9: Create CSV file
+        tcm_columns = [
+            ('event_time', 'Event Time'),
+            ('event_type', 'Event Type'),
+            ('subscription_operation', 'Subscription Operation'),
+            ('subscriber_user_id', 'Subscriber User ID'),
+            ('subscriber_user_name', 'Subscriber User Name'),
+            ('metric_id', 'Metric ID'),
+            ('metric_name', 'Metric Name'),
+            ('initiating_user_id', 'Initiating User ID'),
+            ('initiating_user_name', 'Initiating User Name'),
+            ('action', 'Action'),
+            ('definition_id', 'Definition ID'),
+            ('definition_name', 'Definition Name'),
+            ('datasource_id', 'Datasource ID'),
+            ('subpage', 'Subpage'),
+            ('embedding_web_component', 'Embedding Web Component'),
+        ]
+        fieldnames = [
+            'Subscriber User Name or email' if key == 'subscriber_user_name' else label
+            for key, label in tcm_columns
+        ]
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         date_file_label = date_label.replace(' ', '_').replace(',', '').replace('-', '_to_')
         
@@ -4285,35 +4333,16 @@ def tcm_activity_logs():
         
         try:
             with open(csv_path, 'w', newline='', encoding='utf-8') as csvfile:
-                fieldnames = [
-                    'Event Time',
-                    'Event Type',
-                    'Subscription Operation',
-                    'Subscriber User ID',
-                    'Subscriber User Name or email',
-                    'Metric ID',
-                    'Metric Name',
-                    'Initiating User ID',
-                    'Initiating User Name'
-                ]
                 writer = csv.DictWriter(csvfile, fieldnames=fieldnames, delimiter='\t')
                 writer.writeheader()
                 
                 # Sort events by event time (most recent first)
-                sorted_events = sorted(enriched_events, key=lambda x: x.get('event_time', ''), reverse=True)
+                sorted_events = sorted(enriched_events, key=tcm_event_time_sort_key)
                 
-                for event in sorted_events:
-                    writer.writerow({
-                        'Event Time': event['event_time'],
-                        'Event Type': event['event_type'],
-                        'Subscription Operation': event['subscription_operation'],
-                        'Subscriber User ID': event['subscriber_user_id'],
-                        'Subscriber User Name or email': event['subscriber_user_name'],
-                        'Metric ID': event['metric_id'],
-                        'Metric Name': event['metric_name'],
-                        'Initiating User ID': event['initiating_user_id'],
-                        'Initiating User Name': event['initiating_user_name']
-                    })
+                writer.writerows(
+                    {header: event[key] for (key, _), header in zip(tcm_columns, fieldnames)}
+                    for event in sorted_events
+                )
             
             results.append({'success': True, 'message': f'  ✅ CSV created: {csv_filename}'})
             results.append({'success': True, 'message': f'     ({len(enriched_events)} rows)'})
@@ -4339,15 +4368,7 @@ def tcm_activity_logs():
             print(f"DEBUG: Events data count: {len(enriched_events)}")
             
             hyper_columns = [
-                ('Event Time', 'text', 'event_time'),
-                ('Event Type', 'text', 'event_type'),
-                ('Subscription Operation', 'text', 'subscription_operation'),
-                ('Subscriber User ID', 'text', 'subscriber_user_id'),
-                ('Subscriber User Name', 'text', 'subscriber_user_name'),
-                ('Metric ID', 'text', 'metric_id'),
-                ('Metric Name', 'text', 'metric_name'),
-                ('Initiating User ID', 'text', 'initiating_user_id'),
-                ('Initiating User Name', 'text', 'initiating_user_name')
+                (label, 'text', key) for key, label in tcm_columns
             ]
             
             try:
