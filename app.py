@@ -4436,6 +4436,7 @@ def tcm_activity_logs():
             publication_status = 'failed'
             publication_message = f'Publication failed: extraction failed: {hyper_result["error"]}'
         elif publish_datasources:
+            # Defensive fallback; valid extraction outcomes are handled above.
             publication_status = 'failed'
             publication_message = 'Publication failed: extract was unavailable after complete retrieval.'
             results.append({'success': False, 'message': publication_message})
