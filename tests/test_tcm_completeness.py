@@ -418,6 +418,59 @@ def test_extra_or_invalid_url_entry_cannot_establish_complete_retrieval(
     assert activity_upstream.downloads == ["/valid"]
 
 
+def test_duplicate_usable_url_retains_first_download_and_taints_only_shared_owners(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str],
+) -> None:
+    """Duplicate URL ambiguity blocks replacement without counting successful downloads as failed."""
+    activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]}),
+                               http_response({"files": [{"path": PATH, "size": 0}]}),
+                               http_response({"files": [{"path": OTHER_PATH, "size": 0}]})]
+    activity_upstream.url_response = http_response({"files": [
+        {"path": PATH, "url": "https://download.invalid/first"},
+        {"path": PATH, "url": "https://download.invalid/second"},
+        {"path": OTHER_PATH, "url": "https://download.invalid/other"},
+    ]})
+    first_content = json.dumps(subscription_record(eventTime="2026-01-01T02:00:00Z",
+                                                   subscriptionOperation="unsubscribe"))
+    activity_upstream.download_responses["/first"] = http_response(first_content, raw=True)
+    activity_upstream.download_responses["/second"] = http_response(
+        json.dumps(subscription_record(eventTime="2026-01-01T03:00:00Z")), raw=True,
+    )
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = request_activity_report(offline, end_date="2026-01-15", publish_datasources=True,
+                                   acknowledge_replacement=True)
+    assert_incomplete_analysis(data, 2, unsafe_effects)
+    assert activity_upstream.requested_paths == [PATH, OTHER_PATH]
+    assert activity_upstream.downloads == ["/first", "/other"]
+    assert activity_upstream.downloads.count("/first") == 1
+    assert "/second" not in activity_upstream.downloads
+    assert [state["complete"] for state in data["retrieval_ranges"]] == [False, False, True]
+    warning = f"Duplicate download URL entry for {PATH}"
+    assert [state["warnings"] for state in data["retrieval_ranges"]] == [[warning], [warning], []]
+    assert [item for item in data["results"]
+            if item["message"].startswith("⚠️ Incomplete retrieval:")] == [
+        {"success": False, "message": f"⚠️ Incomplete retrieval: {warning}"},
+    ]
+    assert data["log_count"] == 2
+    assert data["failed_count"] == 0
+    assert data["summary"] == "Incomplete retrieval: Downloaded 2 logs, analyzed 2 events"
+    assert exported_rows(offline, data) == [
+        ["Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
+         "Subscriber User Name or email", "Metric ID", "Metric Name", "Initiating User ID",
+         "Initiating User Name"],
+        ["2026-01-01T02:00:00Z", EVENT_TYPE, "unsubscribe", "actor", "", "metric",
+         "Synthetic metric", "actor", ""],
+        ["2026-01-01T01:00:00Z", EVENT_TYPE, "subscribe", "actor", "", "metric",
+         "Synthetic metric", "actor", ""],
+    ]
+    raw_logs = (offline.output / data["output_file"]).read_text()
+    assert raw_logs.count(f"LOG FILE: {PATH}\n") == 1
+    assert raw_logs.count(f"LOG FILE: {OTHER_PATH}\n") == 1
+    assert first_content in raw_logs
+    assert '"2026-01-01T03:00:00Z"' not in raw_logs
+
+
 def test_reordered_url_entries_preserve_path_content_identity(offline: OfflineSafety,
                                                             activity_upstream: ActivityUpstream) -> None:
     """Reordering valid URL entries preserves complete retrieval and raw file attribution."""
