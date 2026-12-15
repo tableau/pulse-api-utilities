@@ -485,6 +485,28 @@
             font-weight: 600;
         }
         
+        .tcm-events-table th {
+            padding: 10px;
+            text-align: left;
+            border: 1px solid #ddd;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .tcm-events-table td {
+            padding: 8px;
+            border: 1px solid #ddd;
+        }
+
+        .tcm-events-table .tcm-cell-nowrap {
+            white-space: nowrap;
+        }
+
+        .tcm-events-table .tcm-cell-id {
+            font-family: monospace;
+            font-size: 10px;
+        }
+
         /* Loading Animation */
         .loading {
             display: inline-block;
@@ -2352,25 +2374,25 @@
                 eventsTableHTML += '<button onclick="downloadEventsCSV()" class="button" style="padding: 8px 16px; font-size: 14px;">📥 Download CSV</button>';
                 eventsTableHTML += '</div>';
                 eventsTableHTML += '<div style="overflow-x: auto; max-height: 500px; overflow-y: auto;">';
-                eventsTableHTML += '<table id="eventsTable" style="width: 100%; border-collapse: collapse; font-size: 12px; background-color: white;">';
+                eventsTableHTML += '<table id="eventsTable" class="tcm-events-table" style="width: 100%; border-collapse: collapse; font-size: 12px; background-color: white;">';
                 eventsTableHTML += '<thead style="position: sticky; top: 0; z-index: 1;">';
                 eventsTableHTML += '<tr style="background-color: #f5f5f5; border-bottom: 2px solid #ddd;">';
-                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Event Time</th>';
-                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Event Type</th>';
-                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Subscription Operation</th>';
-                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Subscriber User ID</th>';
-                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Subscriber User Name</th>';
-                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Metric ID</th>';
-                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Metric Name</th>';
-                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Initiating User ID</th>';
-                eventsTableHTML += '<th style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Initiating User Name</th>';
-                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Event ID</th>';
-                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Action</th>';
-                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Definition ID</th>';
-                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Definition Name</th>';
-                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Datasource ID</th>';
-                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Subpage</th>';
-                eventsTableHTML += '<th scope="col" style="padding: 10px; text-align: left; border: 1px solid #ddd; font-weight: 600; white-space: nowrap;">Embedding Web Component</th>';
+                eventsTableHTML += '<th>Event Time</th>';
+                eventsTableHTML += '<th>Event Type</th>';
+                eventsTableHTML += '<th>Subscription Operation</th>';
+                eventsTableHTML += '<th>Subscriber User ID</th>';
+                eventsTableHTML += '<th>Subscriber User Name</th>';
+                eventsTableHTML += '<th>Metric ID</th>';
+                eventsTableHTML += '<th>Metric Name</th>';
+                eventsTableHTML += '<th>Initiating User ID</th>';
+                eventsTableHTML += '<th>Initiating User Name</th>';
+                eventsTableHTML += '<th scope="col">Event ID</th>';
+                eventsTableHTML += '<th scope="col">Action</th>';
+                eventsTableHTML += '<th scope="col">Definition ID</th>';
+                eventsTableHTML += '<th scope="col">Definition Name</th>';
+                eventsTableHTML += '<th scope="col">Datasource ID</th>';
+                eventsTableHTML += '<th scope="col">Subpage</th>';
+                eventsTableHTML += '<th scope="col">Embedding Web Component</th>';
                 eventsTableHTML += '</tr>';
                 eventsTableHTML += '</thead>';
                 eventsTableHTML += '<tbody>';
@@ -2382,22 +2404,22 @@
                 displayEvents.forEach((row, index) => {
                     const bgColor = index % 2 === 0 ? '#fff' : '#f9f9f9';
                     eventsTableHTML += '<tr style="background-color: ' + bgColor + ';">';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + escapeText(row.event_time || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + escapeText(row.event_type || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; white-space: nowrap;">' + escapeText(row.subscription_operation || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.subscriber_user_id || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.subscriber_user_name || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.metric_id || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.metric_name || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.initiating_user_id || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.initiating_user_name || '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.event_id ?? '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.action ?? '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.definition_id ?? '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.definition_name ?? '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd; font-family: monospace; font-size: 10px;">' + escapeText(row.datasource_id ?? '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.subpage ?? '') + '</td>';
-                    eventsTableHTML += '<td style="padding: 8px; border: 1px solid #ddd;">' + escapeText(row.embedding_web_component ?? '') + '</td>';
+                    eventsTableHTML += '<td class="tcm-cell-nowrap">' + escapeText(row.event_time || '') + '</td>';
+                    eventsTableHTML += '<td class="tcm-cell-nowrap">' + escapeText(row.event_type || '') + '</td>';
+                    eventsTableHTML += '<td class="tcm-cell-nowrap">' + escapeText(row.subscription_operation || '') + '</td>';
+                    eventsTableHTML += '<td class="tcm-cell-id">' + escapeText(row.subscriber_user_id || '') + '</td>';
+                    eventsTableHTML += '<td>' + escapeText(row.subscriber_user_name || '') + '</td>';
+                    eventsTableHTML += '<td class="tcm-cell-id">' + escapeText(row.metric_id || '') + '</td>';
+                    eventsTableHTML += '<td>' + escapeText(row.metric_name || '') + '</td>';
+                    eventsTableHTML += '<td class="tcm-cell-id">' + escapeText(row.initiating_user_id || '') + '</td>';
+                    eventsTableHTML += '<td>' + escapeText(row.initiating_user_name || '') + '</td>';
+                    eventsTableHTML += '<td class="tcm-cell-id">' + escapeText(row.event_id ?? '') + '</td>';
+                    eventsTableHTML += '<td>' + escapeText(row.action ?? '') + '</td>';
+                    eventsTableHTML += '<td class="tcm-cell-id">' + escapeText(row.definition_id ?? '') + '</td>';
+                    eventsTableHTML += '<td>' + escapeText(row.definition_name ?? '') + '</td>';
+                    eventsTableHTML += '<td class="tcm-cell-id">' + escapeText(row.datasource_id ?? '') + '</td>';
+                    eventsTableHTML += '<td>' + escapeText(row.subpage ?? '') + '</td>';
+                    eventsTableHTML += '<td>' + escapeText(row.embedding_web_component ?? '') + '</td>';
                     eventsTableHTML += '</tr>';
                 });
                 
