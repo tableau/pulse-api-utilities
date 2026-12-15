@@ -318,6 +318,54 @@ def test_unsorted_events_preview_100_but_export_and_extract_all_101(
     assert data["events_analyzed"] == 101
 
 
+@pytest.mark.browser_context_args(timezone_id="America/Los_Angeles")
+@pytest.mark.parametrize("times, order", [
+    (["2026-01-01T10:00:00+01:00", "2026-01-01T10:00:00-01:00",
+      "2026-01-01T11:00:00Z", "2026-01-01T11:00:00", "", "not-a-timestamp",
+      "2026-01-01T12:00:00+01:00", None, 0, False],
+     [1, 2, 3, 6, 0, 4, 5, 7, 8, 9]),
+    (["2026-02-30T23:00:00Z", "2026-01-01", "2026-01-01T24:00:00Z",
+      "2026-01-01T12:00:00+24:00", "2026-01-01T11:00:00.000001Z",
+      "2026-01-01T12:00:00.000001+01:00", "2026-01-01T11:00:00.000002",
+      "2026-01-01T11:00:00Zgarbage", "2026-01-01T11:00:00.1234567Z",
+      "0000-01-01T00:00:00Z", "2026-01-01 11:00:00Z"],
+     [6, 4, 5, 0, 1, 2, 3, 7, 8, 9, 10]),
+], ids=["offsets-ties-and-unavailable", "shared-format-and-microseconds"])
+def test_timestamp_instant_order_matches_table_and_both_exports(
+    offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
+    activity_upstream: ActivityUpstream, captured_extraction: list[tuple[Any, ...]],
+    times: list[Any], order: list[int],
+) -> None:
+    """Exercise actual source text, independent expected order, and every output boundary."""
+    page, _ = offline_page
+    events = [{"eventType": EVENT_TYPE, "eventId": f"event-{index}", "eventTime": time}
+              for index, time in enumerate(times)]
+    for event in events:
+        if event["eventTime"] is None:
+            del event["eventTime"]
+    source = [[time if isinstance(time, str) else "" if time is None else json.dumps(time),
+               EVENT_TYPE, "", "", "", "", "", "", "", f"event-{index}", "", "", "", "", "", ""]
+              for index, time in enumerate(times)]
+    expected = [source[index] for index in order]
+    activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
+    activity_upstream.download_responses["/0"] = http_response(
+        "\n".join(json.dumps(event) for event in events), raw=True)
+    open_form(page, live_server)
+    data = submit(page, live_server)
+    table = page.locator("#eventsTable tbody tr").evaluate_all(
+        "rows => rows.map(row => Array.from(row.cells, cell => cell.textContent))")
+    with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as exported:
+        server_rows = list(csv.reader(exported, delimiter="\t"))
+    browser_rows = browser_export(page)
+    assert {"table": table, "server": server_rows[1:], "browser": browser_rows[1:]} == {
+        "table": expected, "server": expected, "browser": expected,
+    }
+    assert server_rows[0] == browser_rows[0] == DOWNLOAD_HEADERS
+    assert data["events_data"] == [dict(zip(EVENT_FIELDS, row)) for row in source]
+    assert captured_extraction[0][0] == [dict(zip(EVENT_FIELDS, row)) for row in source]
+    assert data["events_analyzed"] == len(times)
+
+
 def test_upstream_warning_is_literal_text(
     offline_page: tuple[Page, list[str]], live_server: str,
     activity_upstream: ActivityUpstream,

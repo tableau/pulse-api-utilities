@@ -367,6 +367,49 @@ def test_source_names_stay_per_row_across_route_tsv_and_extraction(
     assert sum("/pulse/definitions?" in cast(str, request.url) for request in upstream) == 1
 
 
+@pytest.mark.parametrize("name_location", ["name", "metadata"])
+def test_unknown_metric_details_fall_back_to_available_definition(
+    offline: OfflineSafety, upstream: list[requests.PreparedRequest],
+    successful_extraction: list[tuple[Any, ...]], name_location: str,
+) -> None:
+    """A placeholder direct name must not suppress a real definition fallback."""
+    dispatch = offline.dispatch
+    assert dispatch is not None
+    events = [
+        {"eventType": "metric_subscription_change", "scopedMetricId": "scoped",
+         "definitionId": "definition"},
+        {"eventType": "metric_subscription_change", "scopedMetricId": "scoped"},
+    ]
+
+    def placeholder_details(request: requests.PreparedRequest) -> requests.Response | None:
+        if request.url == "https://download.invalid/log.ndjson":
+            return http_response("\n".join(json.dumps(event) for event in events), raw=True)
+        if request.url == "https://tableau.invalid/api/-/pulse/metrics/scoped":
+            metric = {"definition_id": "definition",
+                      "specification": {"filters": [{"field": "Region", "value": "West"}]}}
+            metric.update({"name": "Unknown"} if name_location == "name"
+                          else {"metadata": {"name": "Unknown"}})
+            return http_response({"metric": metric})
+        return dispatch(request)
+
+    offline.dispatch = placeholder_details
+    response = offline.app.app.test_client().post("/tcm-activity-logs", json=PAYLOAD)
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is data["retrieval_complete"] is True
+    expected_rows = [
+        ["", "metric_subscription_change", "", "", "", "scoped", "Definition revenue (Scoped)",
+         "", "", "", "", "definition", "Definition revenue", "", "", ""],
+        ["", "metric_subscription_change", "", "", "", "scoped", "Definition revenue (Scoped)",
+         "", "", "", "", "", "", "", "", ""],
+    ]
+    expected = [dict(zip(EVENT_FIELDS, row)) for row in expected_rows]
+    assert data["events_data"] == expected
+    assert successful_extraction[0][0] == expected
+    with (offline.output / data["csv_file"]).open(newline="", encoding="utf-8") as export:
+        assert list(csv.reader(export, delimiter="\t")) == [HEADERS, *expected_rows]
+
+
 @pytest.mark.parametrize("lookup_name", [None, "Unknown"], ids=["null", "unknown"])
 def test_unavailable_lookup_names_are_blank_without_inferred_associations(
     offline: OfflineSafety, upstream: list[requests.PreparedRequest],
