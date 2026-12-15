@@ -3676,6 +3676,46 @@ def export_definitions():
             'error_type': type(e).__name__
         })
 
+def parse_tcm_subscription_file(content, path, event_type):
+    """Return normalized subscription events and ordered diagnostics for one log file."""
+    events = []
+    warnings = []
+    scalar_fields = (
+        'eventType', 'eventId', 'eventTime', 'timestamp', 'createdAt', 'time',
+        'actorUserLuid', 'scopedMetricId', 'subscriptionOperation',
+        'subscriberUserLuid', 'targetUserLuid', 'metricName', 'definitionName',
+        'definitionId', 'action', 'dataSourceId', 'subpage', 'embeddingWebComponent'
+    )
+    for line_number, line in enumerate(content.split('\n'), 1):
+        if not line.strip():
+            continue
+        location = f'{path}, line {line_number}'
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            warnings.append(f'{location}: invalid JSON')
+            continue
+        if not isinstance(event, dict):
+            warnings.append(f'{location}: expected JSON object')
+            continue
+        invalid_fields = [name for name in scalar_fields
+                          if isinstance(event.get(name), (dict, list))]
+        if invalid_fields:
+            for name in invalid_fields:
+                warnings.append(f'{location}: invalid scalar field {name}')
+            continue
+        if event.get('eventType') != event_type:
+            warnings.append(f'{location}: missing or conflicting eventType')
+            continue
+        # Normalize before fallback so false and zero remain available source values.
+        for name in scalar_fields:
+            value = event.get(name)
+            event[name] = ('' if value is None else value if isinstance(value, str)
+                           else json.dumps(value))
+        events.append(event)
+    return events, warnings
+
+
 @app.route('/tcm-activity-logs', methods=['POST'])
 def tcm_activity_logs():
     """Fetch Tableau Cloud Manager activity logs for a site"""
@@ -3973,41 +4013,12 @@ def tcm_activity_logs():
         
         # Parse all logs to extract subscription events
         subscription_events = []
-        scalar_fields = (
-            'eventType', 'eventId', 'eventTime', 'timestamp', 'createdAt', 'time',
-            'actorUserLuid', 'scopedMetricId', 'subscriptionOperation',
-            'subscriberUserLuid', 'targetUserLuid', 'metricName', 'definitionName',
-            'definitionId', 'action', 'dataSourceId', 'subpage', 'embeddingWebComponent'
-        )
         for downloaded_log in downloaded_logs:
             path = downloaded_log['path']
-            for line_number, line in enumerate(downloaded_log['content'].split('\n'), 1):
-                if not line.strip():
-                    continue
-                location = f'{path}, line {line_number}'
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    mark_paths_incomplete([path], f'{location}: invalid JSON')
-                    continue
-                if not isinstance(event, dict):
-                    mark_paths_incomplete([path], f'{location}: expected JSON object')
-                    continue
-                invalid_fields = [name for name in scalar_fields
-                                  if isinstance(event.get(name), (dict, list))]
-                if invalid_fields:
-                    for name in invalid_fields:
-                        mark_paths_incomplete([path], f'{location}: invalid scalar field {name}')
-                    continue
-                if event.get('eventType') != event_type:
-                    mark_paths_incomplete([path], f'{location}: missing or conflicting eventType')
-                    continue
-                # Normalize before fallback so false and zero remain available source values.
-                for name in scalar_fields:
-                    value = event.get(name)
-                    event[name] = ('' if value is None else value if isinstance(value, str)
-                                   else json.dumps(value))
-                subscription_events.append(event)
+            events, warnings = parse_tcm_subscription_file(downloaded_log['content'], path, event_type)
+            subscription_events.extend(events)
+            for warning in warnings:
+                mark_paths_incomplete([path], warning)
 
         retrieval_complete = ranges_complete(retrieval_ranges)
         
