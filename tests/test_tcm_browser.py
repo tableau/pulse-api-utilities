@@ -412,6 +412,30 @@ def test_date_validation_failure_shows_validation_heading(
     assert list(offline.output.iterdir()) == []
 
 
+def test_invalid_date_error_renders_submitted_markup_as_text(
+    offline_page: tuple[Page, list[str]], live_server: str,
+) -> None:
+    """Real validation errors must not interpret submitted date text as HTML."""
+    page, _ = offline_page
+    open_form(page, live_server)
+    page.locator("#tcm_start_date").evaluate("input => input.type = 'text'")
+    payload = '<svg onload="window.errorMarkupExecuted = true"></svg>'
+    page.locator("#tcm_start_date").fill(payload)
+    with page.expect_response(f"{live_server}/tcm-activity-logs") as pending:
+        page.locator('#tcmLogsForm button[type="submit"]').click()
+    assert pending.value.status == 400
+    expect(page.locator("#copyResults")).to_contain_text(payload)
+    expect(page.locator("#copyResults svg")).to_have_count(0)
+    assert page.evaluate("window.errorMarkupExecuted === true") is False
+    page.evaluate("""payload => showError(payload, payload, {
+        error_type: payload, traceback: payload, response: payload,
+    })""", payload)
+    expect(page.locator("#copyResults")).to_contain_text(payload)
+    expect(page.locator("#progress")).to_have_text(payload)
+    expect(page.locator("#copyResults svg, #progress svg")).to_have_count(0)
+    assert page.evaluate("window.errorMarkupExecuted === true") is False
+
+
 @pytest.mark.parametrize("failure", ["pagination", "download"])
 def test_partial_retrieval_warns_and_downloads_recovered_rows(
     offline_page: tuple[Page, list[str]], live_server: str,

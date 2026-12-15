@@ -2314,13 +2314,6 @@
                 : publicationMessages[result.publication_status] || completionMessage;
             window.tcmEventsData = result.events_data || [];
 
-            // Progress messages can repeat untrusted upstream warning text.
-            const escapeText = value => {
-                const text = document.createElement('span');
-                text.textContent = value;
-                return text.innerHTML;
-            };
-            
             let resultsHTML = '';
             
             // Show progress messages
@@ -2443,17 +2436,23 @@
             console.log('Results div after update:', resultsDiv.innerHTML.substring(0, 500));
         }
 
+        function escapeText(value) {
+            const text = document.createElement('span');
+            text.textContent = value;
+            return text.innerHTML;
+        }
+
         // Show error
         function showError(errorMessage, failureMessage = '❌ Process failed', errorData = null) {
             const progressDiv = document.getElementById('progress');
             const resultsDiv = document.getElementById('copyResults');
             
-            progressDiv.innerHTML = failureMessage;
+            progressDiv.textContent = failureMessage;
             
             let errorHTML = `
                 <div class="result-item error">
                     <strong>Error:</strong><br>
-                    ${errorMessage}
+                    ${escapeText(errorMessage)}
                 </div>
             `;
             
@@ -2462,7 +2461,7 @@
                 if (errorData.error_type) {
                     errorHTML += `
                         <div class="result-item error">
-                            <strong>Error Type:</strong> ${errorData.error_type}
+                            <strong>Error Type:</strong> ${escapeText(errorData.error_type)}
                         </div>
                     `;
                 }
@@ -2470,7 +2469,7 @@
                     errorHTML += `
                         <div class="result-item error">
                             <strong>Stack Trace:</strong><br>
-                            <pre style="background: #1a1a1a; color: #ff6b6b; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.85em;">${errorData.traceback}</pre>
+                            <pre style="background: #1a1a1a; color: #ff6b6b; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.85em;">${escapeText(errorData.traceback)}</pre>
                         </div>
                     `;
                 }
@@ -2478,7 +2477,7 @@
                     errorHTML += `
                         <div class="result-item error">
                             <strong>API Response:</strong><br>
-                            <pre style="background: #1a1a1a; color: #ffd43b; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.85em;">${errorData.response}</pre>
+                            <pre style="background: #1a1a1a; color: #ffd43b; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.85em;">${escapeText(errorData.response)}</pre>
                         </div>
                     `;
                 }

@@ -3688,6 +3688,16 @@ def tcm_activity_logs():
                 'success': False,
                 'error': 'Publishing requires acknowledge_replacement to be boolean true to explicitly opt into replacing the datasource'
             }), 400
+        if publish_datasources:
+            for field, default in [('project_name', 'Default'), ('datasource_prefix', 'TCM Activity')]:
+                value = data.get(field, default)
+                if not isinstance(value, str) or not value.strip():
+                    return jsonify({
+                        'success': False,
+                        'error': f'Publishing requires a nonempty {field}'
+                    }), 400
+            project_name = data.get('project_name', 'Default').strip()
+            datasource_prefix = data.get('datasource_prefix', 'TCM Activity').strip()
         publication_status = 'blocked' if publish_datasources else 'not_requested'
         publication_message = None
         
@@ -4363,7 +4373,10 @@ def tcm_activity_logs():
             except Exception as e:
                 hyper_result = {'success': False, 'error': str(e)}
 
-            if hyper_result is None:
+            if (not isinstance(hyper_result, dict)
+                    or type(hyper_result.get('success')) is not bool
+                    or (hyper_result['success'] and 'row_count' not in hyper_result)
+                    or (not hyper_result['success'] and 'error' not in hyper_result)):
                 hyper_result = {'success': False, 'error': 'Hyper extraction returned an invalid result'}
             
             print(f"DEBUG: Hyper result: {hyper_result}")
@@ -4390,9 +4403,6 @@ def tcm_activity_logs():
         elif publish_datasources and hyper_files and hyper_result and hyper_result.get('success'):
             publication_status = 'failed'
             results.append({'success': True, 'message': '\n📤 Publishing datasource to Tableau Cloud...'})
-            
-            project_name = data.get('project_name', 'Default').strip()
-            datasource_prefix = data.get('datasource_prefix', 'TCM Activity').strip()
             
             # We already have auth from earlier steps
             # auth_token, site_id_returned are from Tableau auth

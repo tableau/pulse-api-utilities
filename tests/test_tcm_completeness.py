@@ -107,6 +107,40 @@ def test_nonpublishing_needs_no_replacement_acknowledgement(
     assert data["publication_status"] == "not_requested"
 
 
+@pytest.mark.parametrize("field", ["project_name", "datasource_prefix"])
+@pytest.mark.parametrize("value", ["", "   ", None, 1])
+@pytest.mark.parametrize("publishing", [True, "on"])
+def test_invalid_publication_target_rejected_before_effects(
+    offline: OfflineSafety, field: str, value: Any, publishing: bool | str,
+) -> None:
+    calls: list[requests.PreparedRequest] = []
+
+    def dispatch(request: requests.PreparedRequest) -> requests.Response:
+        calls.append(request)
+        return http_response({"error": "unexpected login"}, 503)
+
+    offline.dispatch = dispatch
+    response = offline.app.app.test_client().post(
+        "/tcm-activity-logs", json={
+            **PAYLOAD, "publish_datasources": publishing, "acknowledge_replacement": True,
+            field: value,
+        },
+    )
+    assert response.status_code == 400
+    assert response.get_json()["success"] is False
+    assert field in response.get_json()["error"]
+    assert calls == []
+    assert list(offline.output.iterdir()) == []
+
+
+def test_nonpublishing_ignores_empty_publication_target(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream,
+) -> None:
+    activity_upstream.pages = [http_response({"files": []})]
+    data = request_activity_report(offline, project_name="", datasource_prefix="   ")
+    assert data["publication_status"] == "not_requested"
+
+
 def assert_incomplete_analysis(data: dict[str, Any], rows: int, effects: list[str]) -> None:
     """Require recovered analysis, warnings, and blocked replacement together."""
     assert data["retrieval_complete"] is False
@@ -803,13 +837,19 @@ def test_invalid_dates_rejected_before_effects(offline: OfflineSafety, dates: di
 
 
 @pytest.mark.parametrize("publishing", [True, "on"])
-def test_absent_extract_result_retains_activity_without_publication(
+@pytest.mark.parametrize("result", [
+    None, {}, [], "invalid", {"success": "true"}, {"success": 1},
+    {"success": True}, {"success": False},
+], ids=["none", "empty-dict", "list", "string", "string-success", "numeric-success",
+        "missing-row-count", "missing-error"])
+def test_invalid_extract_result_retains_activity_without_publication(
     offline: OfflineSafety, activity_upstream: ActivityUpstream,
     monkeypatch: pytest.MonkeyPatch, unsafe_effects: list[str], publishing: bool | str,
+    result: Any,
 ) -> None:
     activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]})]
     monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
-    monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", lambda *args: None)
+    monkeypatch.setattr(offline.app, "create_hyper_extract_from_data", lambda *args: result)
     data = request_activity_report(
         offline, publish_datasources=publishing, acknowledge_replacement=True,
     )

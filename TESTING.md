@@ -137,7 +137,16 @@ verified before retrying. Extraction failures do not imply an unknown remote
 outcome because no publication was attempted. These web
 guards do not apply to the separate `tcm_activity_cli.py` utility.
 
-An absent (`None`) extraction result is treated as extraction failure before its
-fields are read. Retrieved Activity Events and downloads remain available, and
-publication is not attempted. This does not provide general validation of malformed
-helper results or directly exercise the defensive terminal publication branch.
+Publishing rejects explicitly empty or non-string project names and datasource
+prefixes before external calls or file writes. Omitted fields retain their existing
+defaults; nonpublishing requests do not validate publication targets.
+
+Invalid extraction result shapes (non-dicts, non-boolean/missing success, or missing
+row count/error fields) are treated as extraction failure before their fields are
+read. Retrieved Activity Events and downloads remain available, and publication is
+not attempted. This checks required field presence, not every field's value, and
+does not directly exercise the defensive terminal publication branch.
+
+Connected browser coverage checks that submitted date markup is displayed as text
+in real validation errors. The shared error renderer escapes error details as well
+as the main error message.
