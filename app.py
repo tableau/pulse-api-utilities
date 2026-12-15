@@ -4046,9 +4046,16 @@ def tcm_activity_logs():
                 'subscriber_user_id': subscriber_luid,
                 'subscriber_user_name': '',  # Will be filled after name lookup
                 'metric_id': metric_id,
-                'metric_name': '',  # Will be filled after name lookup
+                'metric_name': event['metricName'],
                 'initiating_user_id': actor_luid,
-                'initiating_user_name': ''  # Will be filled after name lookup
+                'initiating_user_name': '',  # Will be filled after name lookup
+                'event_id': event['eventId'],
+                'action': event['action'],
+                'definition_id': event['definitionId'],
+                'definition_name': event['definitionName'],
+                'datasource_id': event['dataSourceId'],
+                'subpage': event['subpage'],
+                'embedding_web_component': event['embeddingWebComponent']
             })
         
         results.append({'success': True, 'message': f'  Unique users: {len(user_luids)}'})
@@ -4064,6 +4071,7 @@ def tcm_activity_logs():
             pat_name=tableau_pat_name, pat_token=tableau_pat_token
         )
         
+        definition_name_map = {}
         if not tableau_auth['success']:
             results.append({'success': False, 'message': f'  ⚠️  Tableau auth failed: {tableau_auth["error"]}'})
             results.append({'success': True, 'message': '  ℹ️  Continuing with IDs only...'})
@@ -4159,8 +4167,10 @@ def tcm_activity_logs():
                     # Need to get all metrics for each definition
                     # For now, use definition names as metric names
                     for definition in definitions:
-                        definition_id = definition.get('metadata', {}).get('id')
-                        definition_name = definition.get('metadata', {}).get('name')
+                        definition_id = definition.get('metadata', {}).get('id') or definition.get('id')
+                        definition_name = definition.get('metadata', {}).get('name') or definition.get('name')
+                        if definition_id and definition_name and definition_name != 'Unknown':
+                            definition_name_map[definition_id] = definition_name
                         
                         # Get metrics for this definition
                         # Note: We're mapping metric IDs to their definition names
@@ -4209,13 +4219,13 @@ def tcm_activity_logs():
                                     for definition in definitions:
                                         def_def_id = definition.get('metadata', {}).get('id') or definition.get('id')
                                         if def_def_id == def_id:
-                                            metric_name = definition.get('metadata', {}).get('name') or definition.get('name', 'Unknown')
+                                            metric_name = definition_name_map.get(def_id, '')
                                             break
                                     else:
                                         if i <= 3:
                                             print(f"DEBUG: Metric {i} - definition {def_id} not found in definitions list")
                                 
-                                if metric_name:
+                                if metric_name and metric_name != 'Unknown':
                                     # Check if it's a scoped metric
                                     filters = metric_data.get('specification', {}).get('filters', [])
                                     if filters:
@@ -4266,7 +4276,9 @@ def tcm_activity_logs():
             
             event['subscriber_user_name'] = user_name_map.get(subscriber_id, '')
             event['initiating_user_name'] = user_name_map.get(initiator_id, '')
-            event['metric_name'] = metric_name_map.get(metric_id, '')
+            event['metric_name'] = event['metric_name'] or metric_name_map.get(metric_id, '')
+            event['definition_name'] = (event['definition_name'] or
+                                        definition_name_map.get(event['definition_id'], ''))
         
         results.append({'success': True, 'message': f'  ✅ Enriched {len(enriched_events)} events'})
         
@@ -4294,7 +4306,14 @@ def tcm_activity_logs():
                     'Metric ID',
                     'Metric Name',
                     'Initiating User ID',
-                    'Initiating User Name'
+                    'Initiating User Name',
+                    'Event ID',
+                    'Action',
+                    'Definition ID',
+                    'Definition Name',
+                    'Datasource ID',
+                    'Subpage',
+                    'Embedding Web Component'
                 ]
                 writer = csv.DictWriter(csvfile, fieldnames=fieldnames, delimiter='\t')
                 writer.writeheader()
@@ -4312,7 +4331,14 @@ def tcm_activity_logs():
                         'Metric ID': event['metric_id'],
                         'Metric Name': event['metric_name'],
                         'Initiating User ID': event['initiating_user_id'],
-                        'Initiating User Name': event['initiating_user_name']
+                        'Initiating User Name': event['initiating_user_name'],
+                        'Event ID': event['event_id'],
+                        'Action': event['action'],
+                        'Definition ID': event['definition_id'],
+                        'Definition Name': event['definition_name'],
+                        'Datasource ID': event['datasource_id'],
+                        'Subpage': event['subpage'],
+                        'Embedding Web Component': event['embedding_web_component']
                     })
             
             results.append({'success': True, 'message': f'  ✅ CSV created: {csv_filename}'})
@@ -4347,7 +4373,14 @@ def tcm_activity_logs():
                 ('Metric ID', 'text', 'metric_id'),
                 ('Metric Name', 'text', 'metric_name'),
                 ('Initiating User ID', 'text', 'initiating_user_id'),
-                ('Initiating User Name', 'text', 'initiating_user_name')
+                ('Initiating User Name', 'text', 'initiating_user_name'),
+                ('Event ID', 'text', 'event_id'),
+                ('Action', 'text', 'action'),
+                ('Definition ID', 'text', 'definition_id'),
+                ('Definition Name', 'text', 'definition_name'),
+                ('Datasource ID', 'text', 'datasource_id'),
+                ('Subpage', 'text', 'subpage'),
+                ('Embedding Web Component', 'text', 'embedding_web_component')
             ]
             
             try:
