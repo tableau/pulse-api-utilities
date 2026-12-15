@@ -328,9 +328,10 @@ def test_unsorted_events_preview_100_but_export_and_extract_all_101(
       "2026-01-01T12:00:00+24:00", "2026-01-01T11:00:00.000001Z",
       "2026-01-01T12:00:00.000001+01:00", "2026-01-01T11:00:00.000002",
       "2026-01-01T11:00:00Zgarbage", "2026-01-01T11:00:00.1234567Z",
-      "0000-01-01T00:00:00Z", "2026-01-01 11:00:00Z"],
-     [6, 4, 5, 0, 1, 2, 3, 7, 8, 9, 10]),
-], ids=["offsets-ties-and-unavailable", "shared-format-and-microseconds"])
+      "0000-01-01T00:00:00Z", "2026-01-01 11:00:00Z",
+      "2026-01-01T11:00:00.001Z", "2026-01-01T12:00:00.001999+01:00"],
+     [11, 12, 4, 5, 6, 0, 1, 2, 3, 7, 8, 9, 10]),
+], ids=["offsets-ties-and-unavailable", "shared-format-and-millisecond-ties"])
 def test_timestamp_instant_order_matches_table_and_both_exports(
     offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
     activity_upstream: ActivityUpstream, captured_extraction: list[tuple[Any, ...]],

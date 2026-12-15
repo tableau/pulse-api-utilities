@@ -3682,7 +3682,7 @@ def tcm_event_time_sort_key(event):
     """Newest instants first, stable invalid tail; keep in sync with tcmEventInstant.
 
     Accept YYYY-MM-DDTHH:mm:ss[.1-6 digits][Z|±HH:mm], with naive times as UTC.
-    Integer microseconds preserve ties and precision without rewriting source text.
+    Sort at millisecond precision without rewriting source text.
     """
     value = event.get('event_time', '')
     if not re.fullmatch(
@@ -3695,10 +3695,10 @@ def tcm_event_time_sort_key(event):
     except ValueError:
         return (1, 0)
     offset = parsed.utcoffset() or timedelta(0)
-    micros = ((parsed.toordinal() * 86400 + parsed.hour * 3600 + parsed.minute * 60
-               + parsed.second) * 1000000 + parsed.microsecond
-              - (offset.days * 86400 + offset.seconds) * 1000000)
-    return (0, -micros)
+    milliseconds = ((parsed.toordinal() * 86400 + parsed.hour * 3600 + parsed.minute * 60
+                     + parsed.second) * 1000 + parsed.microsecond // 1000
+                    - (offset.days * 86400 + offset.seconds) * 1000)
+    return (0, -milliseconds)
 
 
 @app.route('/tcm-activity-logs', methods=['POST'])
