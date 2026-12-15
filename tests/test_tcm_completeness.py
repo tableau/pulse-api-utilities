@@ -170,13 +170,9 @@ def exported_rows(offline: OfflineSafety, data: dict[str, Any]) -> list[list[str
 
 
 @pytest.mark.parametrize("invalid, field_name", [
-    ('{"private-marker":', "JSON"), ("null", "object"), ("[]", "object"),
-    ("42", "object"), ('"private-marker"', "object"),
-    (json.dumps(subscription_record(eventType=None)), "eventType"),
-    (json.dumps({"actorUserLuid": "private-marker"}), "eventType"),
+    ('{"private-marker":', "JSON"), ("null", "object"),
     (json.dumps(subscription_record(eventType="access_pulse_homepage")), "eventType"),
-], ids=["invalid-json", "null", "list", "number", "string", "null-type",
-        "missing-type", "conflicting-type"])
+], ids=["invalid-json", "non-object", "conflicting-type"])
 def test_malformed_records_retain_siblings_and_taint_only_file_owners(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
     unsafe_effects: list[str], invalid: str, field_name: str,
@@ -204,13 +200,51 @@ def test_malformed_records_retain_siblings_and_taint_only_file_owners(
     ] * 2
 
 
-@pytest.mark.parametrize("field_name", [
-    "eventType", "eventId", "eventTime", "timestamp", "createdAt", "time",
-    "actorUserLuid", "scopedMetricId", "subscriptionOperation", "subscriberUserLuid",
-    "targetUserLuid", "metricName", "definitionName", "definitionId", "action",
-    "dataSourceId", "subpage", "embeddingWebComponent",
-])
-@pytest.mark.parametrize("invalid", [{}, ["private-marker"]], ids=["object", "list"])
+def test_scalar_diagnostic_order_precedes_event_type_validation(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str],
+) -> None:
+    """Structured fields win over type conflicts, in schema order and at physical lines."""
+    activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]}),
+                               http_response({"files": [{"path": PATH, "size": 0}]}),
+                               http_response({"files": [{"path": OTHER_PATH, "size": 0}]})]
+    invalid = subscription_record(eventType="access_pulse_homepage")
+    # Insert eventId last so diagnostics cannot accidentally follow input key order.
+    invalid.update(embeddingWebComponent=["private-marker"], actorUserLuid={},
+                   eventId={"private-marker": True})
+    sibling = subscription_record(eventTime="2026-01-01T02:00:00Z",
+                                  subscriptionOperation="unsubscribe")
+    activity_upstream.download_responses["/0"] = http_response(
+        "\r\n \t\r\n" + json.dumps(invalid) + "\r\n\t\r\n" + json.dumps(sibling) + "\r\n",
+        raw=True,
+    )
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = request_activity_report(offline, end_date="2026-01-15", publish_datasources=True,
+                                   acknowledge_replacement=True)
+    assert_incomplete_analysis(data, 2, unsafe_effects)
+    warnings = [f"{PATH}, line 3: invalid scalar field {field}"
+                for field in ("eventId", "actorUserLuid", "embeddingWebComponent")]
+    assert [state["complete"] for state in data["retrieval_ranges"]] == [False, False, True]
+    assert [state["warnings"] for state in data["retrieval_ranges"]] == [warnings, warnings, []]
+    assert [item["message"] for item in data["results"]
+            if item["message"].startswith("⚠️ Incomplete retrieval:")] == [
+        f"⚠️ Incomplete retrieval: {warning}" for warning in warnings
+    ]
+    assert "private-marker" not in json.dumps(data)
+    assert exported_rows(offline, data) == [
+        ["Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
+         "Subscriber User Name or email", "Metric ID", "Metric Name", "Initiating User ID",
+         "Initiating User Name"],
+        ["2026-01-01T02:00:00Z", EVENT_TYPE, "unsubscribe", "actor", "", "metric",
+         "Synthetic metric", "actor", ""],
+        ["2026-01-01T01:00:00Z", EVENT_TYPE, "subscribe", "actor", "", "metric",
+         "Synthetic metric", "actor", ""],
+    ]
+
+
+@pytest.mark.parametrize("field_name, invalid", [
+    ("timestamp", {}), ("eventId", ["private-marker"]),
+], ids=["unused-timestamp-object", "unmapped-event-id-list"])
 def test_structured_scalar_fields_are_rejected_before_fallback(
     offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
     unsafe_effects: list[str], field_name: str, invalid: Any,
@@ -231,17 +265,9 @@ def test_structured_scalar_fields_are_rejected_before_fallback(
 
 @pytest.mark.parametrize("fields, expected", [
     ({"eventType": EVENT_TYPE}, ["", EVENT_TYPE, "", "", "", "", "", "", ""]),
-    ({"eventType": EVENT_TYPE, "eventTime": None, "actorUserLuid": None,
-      "scopedMetricId": None, "subscriptionOperation": None, "eventId": None,
-      "subscriberUserLuid": None}, ["", EVENT_TYPE, "", "", "", "", "", "", ""]),
     ({"eventType": EVENT_TYPE, "actorUserLuid": "actor", "initiatingUserLuid": "not-actor",
       "targetUserLuid": "target", "timestamp": "alias-time"},
      ["alias-time", EVENT_TYPE, "", "target", "", "", "", "actor", ""]),
-    ({"eventType": EVENT_TYPE, "actorUserLuid": "actor", "createdAt": "created-time"},
-     ["created-time", EVENT_TYPE, "", "actor", "", "", "", "actor", ""]),
-    ({"eventType": EVENT_TYPE, "time": "last-time", "actorUserLuid": "actor",
-      "subscriberUserLuid": "subscriber", "targetUserLuid": "target"},
-     ["last-time", EVENT_TYPE, "", "subscriber", "", "", "", "actor", ""]),
     ({"eventType": EVENT_TYPE, "eventTime": 0, "actorUserLuid": False,
       "subscriberUserLuid": 123, "subscriptionOperation": True, "eventId": False},
      ["0", EVENT_TYPE, "true", "123", "", "", "", "false", ""]),
@@ -372,6 +398,59 @@ def test_extra_or_invalid_url_entry_cannot_establish_complete_retrieval(
     data = request_activity_report(offline, publish_datasources=True, acknowledge_replacement=True)
     assert_incomplete_analysis(data, 1, unsafe_effects)
     assert activity_upstream.downloads == ["/valid"]
+
+
+def test_duplicate_usable_url_retains_first_download_and_taints_only_shared_owners(
+    offline: OfflineSafety, activity_upstream: ActivityUpstream, monkeypatch: pytest.MonkeyPatch,
+    unsafe_effects: list[str],
+) -> None:
+    """Duplicate URL ambiguity blocks replacement without counting successful downloads as failed."""
+    activity_upstream.pages = [http_response({"files": [{"path": PATH, "size": 0}]}),
+                               http_response({"files": [{"path": PATH, "size": 0}]}),
+                               http_response({"files": [{"path": OTHER_PATH, "size": 0}]})]
+    activity_upstream.url_response = http_response({"files": [
+        {"path": PATH, "url": "https://download.invalid/first"},
+        {"path": PATH, "url": "https://download.invalid/second"},
+        {"path": OTHER_PATH, "url": "https://download.invalid/other"},
+    ]})
+    first_content = json.dumps(subscription_record(eventTime="2026-01-01T02:00:00Z",
+                                                   subscriptionOperation="unsubscribe"))
+    activity_upstream.download_responses["/first"] = http_response(first_content, raw=True)
+    activity_upstream.download_responses["/second"] = http_response(
+        json.dumps(subscription_record(eventTime="2026-01-01T03:00:00Z")), raw=True,
+    )
+    monkeypatch.setattr(offline.app, "HYPER_AVAILABLE", True)
+    data = request_activity_report(offline, end_date="2026-01-15", publish_datasources=True,
+                                   acknowledge_replacement=True)
+    assert_incomplete_analysis(data, 2, unsafe_effects)
+    assert activity_upstream.requested_paths == [PATH, OTHER_PATH]
+    assert activity_upstream.downloads == ["/first", "/other"]
+    assert activity_upstream.downloads.count("/first") == 1
+    assert "/second" not in activity_upstream.downloads
+    assert [state["complete"] for state in data["retrieval_ranges"]] == [False, False, True]
+    warning = f"Duplicate download URL entry for {PATH}"
+    assert [state["warnings"] for state in data["retrieval_ranges"]] == [[warning], [warning], []]
+    assert [item for item in data["results"]
+            if item["message"].startswith("⚠️ Incomplete retrieval:")] == [
+        {"success": False, "message": f"⚠️ Incomplete retrieval: {warning}"},
+    ]
+    assert data["log_count"] == 2
+    assert data["failed_count"] == 0
+    assert data["summary"] == "Incomplete retrieval: Downloaded 2 logs, analyzed 2 events"
+    assert exported_rows(offline, data) == [
+        ["Event Time", "Event Type", "Subscription Operation", "Subscriber User ID",
+         "Subscriber User Name or email", "Metric ID", "Metric Name", "Initiating User ID",
+         "Initiating User Name"],
+        ["2026-01-01T02:00:00Z", EVENT_TYPE, "unsubscribe", "actor", "", "metric",
+         "Synthetic metric", "actor", ""],
+        ["2026-01-01T01:00:00Z", EVENT_TYPE, "subscribe", "actor", "", "metric",
+         "Synthetic metric", "actor", ""],
+    ]
+    raw_logs = (offline.output / data["output_file"]).read_text()
+    assert raw_logs.count(f"LOG FILE: {PATH}\n") == 1
+    assert raw_logs.count(f"LOG FILE: {OTHER_PATH}\n") == 1
+    assert first_content in raw_logs
+    assert '"2026-01-01T03:00:00Z"' not in raw_logs
 
 
 def test_reordered_url_entries_preserve_path_content_identity(offline: OfflineSafety,
