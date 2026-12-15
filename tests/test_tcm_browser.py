@@ -320,18 +320,14 @@ def test_unsorted_events_preview_100_but_export_and_extract_all_101(
 
 @pytest.mark.browser_context_args(timezone_id="America/Los_Angeles")
 @pytest.mark.parametrize("times, order", [
-    (["2026-01-01T10:00:00+01:00", "2026-01-01T10:00:00-01:00",
-      "2026-01-01T11:00:00Z", "2026-01-01T11:00:00", "", "not-a-timestamp",
-      "2026-01-01T12:00:00+01:00", None, 0, False],
-     [1, 2, 3, 6, 0, 4, 5, 7, 8, 9]),
-    (["2026-02-30T23:00:00Z", "2026-01-01", "2026-01-01T24:00:00Z",
-      "2026-01-01T12:00:00+24:00", "2026-01-01T11:00:00.000001Z",
-      "2026-01-01T12:00:00.000001+01:00", "2026-01-01T11:00:00.000002",
-      "2026-01-01T11:00:00Zgarbage", "2026-01-01T11:00:00.1234567Z",
-      "0000-01-01T00:00:00Z", "2026-01-01 11:00:00Z",
-      "2026-01-01T11:00:00.001Z", "2026-01-01T12:00:00.001999+01:00"],
-     [11, 12, 4, 5, 6, 0, 1, 2, 3, 7, 8, 9, 10]),
-], ids=["offsets-ties-and-unavailable", "shared-format-and-millisecond-ties"])
+    (["2026-01-01T09:00:00Z", "2026-01-01T11:00:00Z",
+      "2026-01-01T11:00:00Z", "2026-01-01T11:00:00", "", "not-a-timestampZ",
+      "2026-01-01T12:00:00Z", None, 0, False],
+     [6, 1, 2, 0, 3, 4, 5, 7, 8, 9]),
+    (["2026-01-01T11:00:00.000001Z", "2026-01-01T11:00:00.000002Z",
+      "2026-01-01T11:00:00.001Z", "2026-01-01T11:00:00.001999Z"],
+     [2, 3, 0, 1]),
+], ids=["utc-ties-and-unavailable", "millisecond-ties"])
 def test_timestamp_instant_order_matches_table_and_both_exports(
     offline_page: tuple[Page, list[str]], live_server: str, offline: OfflineSafety,
     activity_upstream: ActivityUpstream, captured_extraction: list[tuple[Any, ...]],

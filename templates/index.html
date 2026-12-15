@@ -2939,19 +2939,10 @@
         }
 
         function tcmEventInstant(value) {
-            // Same format/calendar policy as tcm_event_time_sort_key; naive means UTC.
-            const match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?(?:Z|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))?$/.exec(value);
-            if (!match || match[0] !== value) return null;
-            const [, year, month, day, hour, minute, second, fraction, sign, offsetHour, offsetMinute] = match;
-            if (+year === 0 || +month < 1 || +month > 12 || +day < 1 ||
-                +hour > 23 || +minute > 59 || +second > 59) return null;
-            const date = new Date(0);
-            date.setUTCFullYear(+year, +month - 1, +day);
-            date.setUTCHours(+hour, +minute, +second, 0);
-            // Date normalizes impossible days; reject them rather than accepting rollover.
-            if (date.getUTCMonth() !== +month - 1 || date.getUTCDate() !== +day) return null;
-            const offset = sign ? (sign === '+' ? 1 : -1) * (+offsetHour * 60 + +offsetMinute) : 0;
-            return date.getTime() - offset * 60000 + Number((fraction || '').padEnd(3, '0').slice(0, 3));
+            // Activity log timestamps are UTC; do not infer the browser's local timezone.
+            if (!value.endsWith('Z') && !value.endsWith('+00:00')) return null;
+            const instant = Date.parse(value);
+            return Number.isNaN(instant) ? null : instant;
         }
 
         function compareTCMEventTimes(a, b) {

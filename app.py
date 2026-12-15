@@ -3679,25 +3679,16 @@ def export_definitions():
         })
 
 def tcm_event_time_sort_key(event):
-    """Newest instants first, stable invalid tail; keep in sync with tcmEventInstant.
-
-    Accept YYYY-MM-DDTHH:mm:ss[.1-6 digits][Z|±HH:mm], with naive times as UTC.
-    Sort at millisecond precision without rewriting source text.
-    """
+    """Sort UTC timestamps newest first at millisecond precision, invalid values last."""
     value = event.get('event_time', '')
-    if not re.fullmatch(
-        r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
-        r'(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?', value
-    ):
+    if not value.endswith(('Z', '+00:00')):
         return (1, 0)
     try:
         parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
     except ValueError:
         return (1, 0)
-    offset = parsed.utcoffset() or timedelta(0)
-    milliseconds = ((parsed.toordinal() * 86400 + parsed.hour * 3600 + parsed.minute * 60
-                     + parsed.second) * 1000 + parsed.microsecond // 1000
-                    - (offset.days * 86400 + offset.seconds) * 1000)
+    epoch = datetime(1970, 1, 1, tzinfo=parsed.tzinfo)
+    milliseconds = (parsed - epoch) // timedelta(milliseconds=1)
     return (0, -milliseconds)
 
 
