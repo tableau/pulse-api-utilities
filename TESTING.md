@@ -68,6 +68,10 @@ previous artifacts.
 - [TCM extraction](tests/test_tcm_extraction.py): logical `text` descriptors become
   native column types inside the existing helper, using controlled native doubles;
   unavailable types and conversion failures do not start Hyper.
+- [TCM publication](tests/test_tcm_publication.py): the real publishing helper sends
+  `overwrite=true`, the selected target, and synthetic extract bytes through controlled
+  HTTP responses, including a simulated existing-datasource rejection without the flag.
+  This does not publish remotely or establish live datasource identity preservation.
 - [TCM completeness](tests/test_tcm_completeness.py): pagination, date chunks,
   downloads, record validation, and Enrichment failures through the real Flask route.
   Partial results report retrieval completeness and publication status; incomplete

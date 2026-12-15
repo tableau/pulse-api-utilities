@@ -1314,7 +1314,7 @@ def publish_hyper_file(server_url, site_id, auth_token, project_name, datasource
             }
         
         # Step 2: Build multipart request
-        publish_url = f"{server_url}/api/{api_version}/sites/{site_id}/datasources"
+        publish_url = f"{server_url}/api/{api_version}/sites/{site_id}/datasources?overwrite=true"
         
         # Create the XML payload
         xml_payload = f"""<?xml version='1.0' encoding='UTF-8'?>
